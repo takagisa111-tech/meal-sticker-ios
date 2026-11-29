@@ -55,6 +55,21 @@ def health():
     return {"ok": True, "model": config.DEEPSEEK_MODEL, "key": bool(config.DEEPSEEK_API_KEY), "auth": bool(TOKEN)}
 
 
+@app.post("/api/resolve")
+async def resolve_link(request: Request):
+    """粘贴的抖音 / 小红书 / B 站分享文字 → 视频直链、文案、封面（视频由手机自己下载）。"""
+    from mealagent.butler import linkimport
+    ip = request.headers.get("x-forwarded-for", request.client.host if request.client else "?").split(",")[0]
+    if not linkimport.rate_ok(ip):
+        raise HTTPException(429, "太频繁了，过一分钟再试")
+    body = await request.json()
+    import asyncio
+    try:
+        return await asyncio.to_thread(linkimport.resolve, str(body.get("text") or "")[:2000])
+    except linkimport.LinkError as e:
+        return JSONResponse({"error": str(e)}, status_code=422)
+
+
 @app.post("/api/agent")
 async def chat(request: Request, x_app_token: str = Header(default=""), x_deepseek_key: str = Header(default="")):
     # 用服务器自己的 Key 时必须带口令；App 带了自己的 Key 就用它的额度，不需要口令
