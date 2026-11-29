@@ -109,9 +109,12 @@ def _douyin(client: httpx.Client, url: str) -> dict:
     pr = _get(client, f"https://www.iesdouyin.com/share/video/{vid}/")
     page = pr.text
     data = _json_after(page, "window._ROUTER_DATA")
-    k = page.find("_ROUTER_DATA")
-    DEBUG.update({"final": str(pr.url), "len": len(page), "parsed": bool(data), "keys": list(data.keys())[:5] if data else [],
-                  "around": page[k - 40:k + 400] if k >= 0 else ""})
+    DEBUG.update({"final": str(pr.url), "len": len(page), "parsed": bool(data),
+                  "info": json.dumps(_walk(data, "videoInfoRes"), ensure_ascii=False)[:900]})
+    filt = _walk(data, "filter_list")
+    if filt and not _walk(data, "item_list"):
+        reason = filt[0].get("detail_msg") or filt[0].get("filter_reason") if isinstance(filt, list) and filt and isinstance(filt[0], dict) else ""
+        raise LinkError("抖音不让看这条视频" + (f"：{reason}" if reason else "（可能是地区限制或已删除）"))
     item = (_walk(data, "item_list") or [None])[0] or {}
     if not item:
         raise LinkError("抖音没有返回这条视频的信息（可能需要登录或已删除）")
