@@ -66,18 +66,27 @@ def _num(v) -> float:
 
 def _vague_amount(i: dict) -> bool:
     a = str(i.get("amount") or "")
+    if re.fullmatch(r"(开|清|凉|热|温)?水|高汤|冰块", str(i.get("name", ""))):   # 水「没过肉」就够了
+        return False
     if not a.strip():
         return True
     if HAS_GRAMS.search(a):
         return False
     if VAGUE_AMOUNT.search(a):
         return True
-    return not HAS_NUM.search(a) and not re.search(r"[一二两三四五六七八九十半]\s*(个|根|只|颗|瓣|片|块|勺|汤勺|小勺|茶匙|杯|碗|把)", a)
+    return not HAS_NUM.search(a) and not re.search(r"[一二两三四五六七八九十半]\s*(个|根|只|颗|瓣|片|块|勺|汤勺|小勺|茶匙|杯|碗|把|斤|两|克|升|毫升|罐|瓶|袋|盒|条|棵|朵|段|节)", a)
+
+
+COOK = re.compile(r"(炒|煮|炖|煎|蒸|焖|烧|烤|炸|收汁|焯|卤|煲|熬|焗|烙)")
 
 
 def _vague_step(s: dict) -> bool:
+    """只看「加热」的步骤：有火候动作、有「炖一会」「煎到金黄」这种说法、却没写几分钟。切配腌制不算。"""
     t = str(s.get("text") or "")
-    return bool(VAGUE_TIME.search(t)) and not re.search(r"\d+\s*(秒|分钟|分|小时)", t)
+    if re.search(r"\d+\s*(秒|分钟|分|小时)", t) or not COOK.search(t):
+        return False
+    cue = VAGUE_TIME.search(t)
+    return bool(cue) and not (cue.group(0) == "入味" and not re.search(r"(炖|焖|卤|烧)", t))
 
 
 def normalize(doc: dict, frames: list[str] | None = None) -> dict:
@@ -115,6 +124,19 @@ def normalize(doc: dict, frames: list[str] | None = None) -> dict:
     return out
 
 
+STOP = re.compile(r"(都清楚|都知道|不用问|别问|不问了|就这样|就这些|随便|差不多就行|按你估的|你看着办)")
+
+
+def _key(d: dict, q: dict) -> str:
+    """追问对应的用料名 / 第几步（文字改了也认得出是同一处）。"""
+    kind, _, k = q.get("where", "").partition(":")
+    try:
+        k = int(k)
+        return ("ing:" + d["ingredients"][k]["name"]) if kind == "ing" else f"step:{k}"
+    except (ValueError, IndexError, KeyError):
+        return q.get("where", "")
+
+
 def _questions(d: dict) -> list[dict]:
     """说不清的地方 → 追问清单，按影响大小排序。"""
     qs = []
@@ -145,15 +167,31 @@ def _material(tb, source: str, text: str, image_ids: list[str]) -> tuple[str, st
         ids = [i for i in (image_ids or list(tb.ctx.images)) if i in tb.ctx.images][:4]
         return "手写或印刷的菜谱照片（可能字迹潦草）", "请先读出图片里的文字再整理。" + (f"\n用户补充：{text}" if text else ""), \
             [tb.ctx.images[i] for i in ids], []
-    # 口述：把这次对话里用户说过的都给模型（采访时一句一句说的）
-    said = "\n".join(f"- {t}" for t in tb.history_user[-30:])
-    return "家人口述的做法（口语、可能跳来跳去、有方言词）", f"对话里说过的话：\n{said}\n\n这次整理的重点：{text}", [], []
+    # 口述：整段采访对话（管家的问题 + 长辈的回答，「一个小时左右吧」要结合问题才知道说的是什么）
+    talk = []
+    for role, t in tb.dialogue[-40:]:
+        t = re.sub(r"〔[^〕]*〕", "", t).strip()
+        if t:
+            talk.append(("问：" if role == "assistant" else "答：") + t[:400])
+    return "家人口述的做法（采访对话，口语、可能跳来跳去、有方言词）", \
+        "采访对话：\n" + "\n".join(talk) + (f"\n\n这道菜：{text}" if text else ""), [], []
 
 
 def extract(tb, source: str = "video", text: str = "", author: str = "", image_ids: list | None = None) -> dict:
     source = source if source in ("video", "photo", "voice") else "video"
+    if source == "video" and not tb.ctx.video and any(t.startswith("【录家传菜谱】") for r, t in tb.dialogue if r == "user"):
+        source = "voice"
     if source == "video" and not tb.ctx.video:
         return {"error": "这一轮没有收到视频（视频只在发送的那一轮可用），请用户在「+ → 视频变菜谱」里重新选一次"}
+    prev = None
+    if source == "voice":
+        spoken = [t for r, t in tb.dialogue if r == "user" and not t.startswith("【录家传菜谱】")]
+        if not spoken:
+            return {"ok": False, "note": "还没开始讲，不用整理。先跟长辈打个招呼，请她从要准备哪些东西讲起，不要自己编菜谱。"}
+        prev = next((d for d in reversed(list(tb.docs.values())) if d.get("source") == "voice"), None)
+        if not author:
+            m = re.search(r"讲的人：(\S+)", next((t for r, t in tb.dialogue if t.startswith("【录家传菜谱】")), ""))
+            author = m.group(1) if m else ""
     desc, material, images, frames = _material(tb, source, text, image_ids or [])
     tb.emit({"type": "note", "text": {"video": f"读了配音、字幕和 {len(frames)} 张关键帧", "photo": "读图片里的菜谱",
                                       "voice": "整理刚才说的做法"}[source]})
@@ -161,9 +199,19 @@ def extract(tb, source: str = "video", text: str = "", author: str = "", image_i
     raw = chat_json(EXTRACT.format(source_desc=desc, material=material, frame_rule=frame_rule), images, stats=tb.stats,
                     json_mode=True, temperature=0.2, max_tokens=3000)
     from .tools import _id
-    doc = normalize({**raw, "id": _id("K"), "source": source, "author": author[:8], "version": 1, "resolved": []}, frames)
+    if prev:   # 采访中：同一份菜谱出新版本，记下这一轮问清楚了哪些
+        doc = normalize({**raw, "id": prev["id"], "source": "voice", "author": prev.get("author") or author[:8],
+                         "version": (prev.get("version") or 1) + 1, "resolved": prev.get("resolved") or []}, [])
+        before = {_key(prev, q): q["text"] for q in prev.get("vague", [])}
+        after = {_key(doc, q) for q in doc["vague"]}
+        doc["resolved"] = (doc["resolved"] + [t for k, t in before.items() if k not in after and t not in doc["resolved"]])[-12:]
+        if STOP.search(tb.dialogue[-1][1] if tb.dialogue else ""):
+            doc["vague"] = []
+    else:
+        doc = normalize({**raw, "id": _id("K"), "source": source, "author": author[:8], "version": 1, "resolved": []}, frames)
     tb.docs[doc["id"]] = doc
-    tb.new_docs.append(doc["id"])
+    if doc["id"] not in tb.new_docs:
+        tb.new_docs.append(doc["id"])
     return _summary(doc)
 
 
@@ -171,7 +219,7 @@ def update(tb, doc_id: str, answer: str) -> dict:
     doc = tb.docs.get(doc_id) or (next(iter(tb.docs.values())) if len(tb.docs) == 1 else None)
     if not doc:
         return {"error": f"找不到菜谱草稿 {doc_id}"}
-    before = {q["text"] for q in doc.get("vague", [])}
+    before = {_key(doc, q): q["text"] for q in doc.get("vague", [])}
     slim = {k: doc[k] for k in ("title", "servings", "cuisine", "tags", "ingredients", "steps", "tips")}
     raw = chat_json(UPDATE.format(doc=json.dumps(slim, ensure_ascii=False), answer=answer), stats=tb.stats,
                     json_mode=True, temperature=0.1, max_tokens=3000)
@@ -183,8 +231,11 @@ def update(tb, doc_id: str, answer: str) -> dict:
             s["frame"] = old_frames.get(str(s.get("text", ""))[:12])
     new = normalize({**raw, **{k: doc.get(k) for k in ("id", "source", "author", "cover")}, "version": (doc.get("version") or 1) + 1,
                      "healthy": None, "resolved": doc.get("resolved") or []}, frames)
-    after = {q["text"] for q in new["vague"]}
-    new["resolved"] = (new["resolved"] + [t for t in before if t not in after])[-12:]
+    if STOP.search(answer):          # 「其他都清楚了」「别问了」：剩下的按常识估的量就算数
+        new["vague"] = []
+        new["accepted_estimates"] = True
+    after = {_key(new, q) for q in new["vague"]}
+    new["resolved"] = (new["resolved"] + [t for k, t in before.items() if k not in after and t not in new["resolved"]])[-12:]
     tb.docs[new["id"]] = new
     if new["id"] not in tb.new_docs:
         tb.new_docs.append(new["id"])

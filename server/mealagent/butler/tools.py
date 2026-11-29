@@ -74,7 +74,7 @@ class Turn:
     """一轮对话里的工具状态。emit 用来把内层进度（plan_week 的子步骤、记忆写入）实时推给 App。"""
 
     def __init__(self, ctx: Ctx, stats: RunStats, emit: Callable[[dict], None], prior_drafts: dict | None = None,
-                 prior_docs: dict | None = None, history_user: list[str] | None = None):
+                 prior_docs: dict | None = None, history_user: list[str] | None = None, dialogue: list | None = None):
         self.ctx, self.stats, self.emit = ctx, stats, emit
         self.drafts: dict[str, dict] = dict(prior_drafts or {})   # 包括之前几轮的草稿（从 memo 里恢复）
         self.new_drafts: list[str] = []
@@ -85,6 +85,7 @@ class Turn:
         self.docs: dict[str, dict] = {k: v for k, v in (prior_docs or {}).items()}   # 整理中的菜谱（视频 / 口述 / 手写）
         self.new_docs: list[str] = []
         self.history_user: list[str] = list(history_user or [])
+        self.dialogue: list[tuple[str, str]] = list(dialogue or [])
 
     # ================= 记一餐 =================
     def _who(self, m: dict) -> str:
@@ -812,6 +813,8 @@ def summarize(name: str, args: dict, res) -> str:
         if name == "get_recipe":
             return res.get("title", "")
         if name in ("extract_recipe", "update_recipe"):
+            if res.get("ok") is False:
+                return "等对方开始讲"
             v = res.get("still_vague", [])
             return f'{res.get("title")} · {len(res.get("ingredients", []))} 样用料 · {res.get("steps")} 步' + (f" · 还有 {len(v)} 处要问" if v else " · 全部清楚")
         if name == "healthify_recipe":

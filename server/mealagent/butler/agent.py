@@ -126,10 +126,10 @@ def _cards(turn: Turn, final: str) -> list[dict]:
     return cards
 
 
-def _stream_llm(messages: list, stats: RunStats, tools: list | None):
-    """流式调用：边生成边把文字吐出来；工具调用的参数分片拼起来。"""
+def _stream_llm(messages: list, stats: RunStats, tools: list | None, force: str | None = None):
+    """流式调用：边生成边把文字吐出来；工具调用的参数分片拼起来。force：这一步必须调用的工具。"""
     t = time.time()
-    kw = {"tools": tools, "tool_choice": "auto"} if tools else {}
+    kw = {"tools": tools, "tool_choice": {"type": "function", "function": {"name": force}} if force else "auto"} if tools else {}
     resp = client().chat.completions.create(
         model=config.DEEPSEEK_MODEL, messages=messages, temperature=0.4, max_tokens=1800, stream=True,
         stream_options={"include_usage": True}, extra_body={"thinking": {"type": "disabled"}}, **kw)
@@ -173,15 +173,20 @@ def run(body: dict) -> Iterator[dict]:
             ev["step"] = current["step"]
         q.put(ev)
 
+    interview = any(m["role"] == "user" and m["content"].startswith("【录家传菜谱】") for m in hist) \
+        and not hist[-1]["content"].startswith("【录家传菜谱】")
     turn = Turn(ctx, stats, emit, {k: v for k, v in prior.items() if k.startswith("D")},
-                {k: v for k, v in prior.items() if k.startswith("K")}, [m["content"] for m in hist if m["role"] == "user"])
+                {k: v for k, v in prior.items() if k.startswith("K")}, [m["content"] for m in hist if m["role"] == "user"],
+                [(m["role"], m["content"]) for m in hist])
     msgs = [{"role": "system", "content": _system(ctx, hist[-1]["content"])}] + hist
     final = ""
     try:
         for step in range(MAX_STEPS + 1):
             tools = SCHEMAS if step < MAX_STEPS else None
             text, calls = "", []
-            for kind, val in _stream_llm(msgs, stats, tools):
+            # 录家传菜谱：长辈每说一段，先把整段对话重新整理成菜谱（卡片跟着长出来），再让模型追问
+            force = "extract_recipe" if step == 0 and interview else None
+            for kind, val in _stream_llm(msgs, stats, tools, force):
                 if kind == "text":
                     text += val
                     yield {"type": "text", "delta": val}
