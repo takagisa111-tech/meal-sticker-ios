@@ -5,6 +5,7 @@ import Speech
 import Vision
 import UniformTypeIdentifiers
 import CoreTransferable
+import WebKit
 
 // 菜谱收集：做菜视频 / 家人口述 / 手写菜谱 → 管家整理成一份能照着做的菜谱。
 // 视频在手机上处理：截关键帧、识别画面字幕（Vision）、转写配音（Speech），服务器只收文字和几张小图。
@@ -349,9 +350,24 @@ struct LinkImportView: View {
     }
 
     private func run() async {
+        // 抖音只能在手机上打开分享页拿（服务器在海外，抖音不给数据）；小红书、B 站先走服务器，不行再在手机上打开
+        let douyin = text.contains("douyin.com")
+        var v: JSONValue?
+        var firstError: Error?
+        if !douyin {
+            do { v = try await butler.resolveLink(text) } catch { firstError = error }
+        }
+        if v == nil, !text.contains("b23.tv"), !text.contains("bilibili.com"), let page = firstLink(text) {
+            stage = "在手机上打开分享页…"
+            v = await WebVideoGrabber.grab(page)
+        }
+        guard let v else {
+            error = firstError.map { ($0 as NSError).domain == "link" ? $0.localizedDescription : "解析失败：\($0.localizedDescription)" }
+                ?? "这个链接里没找到视频（可能需要登录，或是图文笔记）"
+            return
+        }
+        info = v
         do {
-            let v = try await butler.resolveLink(text)
-            info = v
             if let c = URL(string: v["cover"].str), let r = try? await URLSession.shared.data(from: c) { cover = UIImage(data: r.0) }
             if !v["video"].str.isEmpty {
                 stage = "下载视频…"
@@ -368,8 +384,96 @@ struct LinkImportView: View {
                 dismiss()
             }
         } catch {
-            self.error = (error as NSError).domain == "link" ? error.localizedDescription : "下载失败：\(error.localizedDescription)"
+            self.error = "下载失败：\(error.localizedDescription)。可以在 App 里「保存到相册」后用「相册视频变菜谱」"
         }
+    }
+
+    private func firstLink(_ t: String) -> URL? {
+        guard let r = t.range(of: #"https?://[^\s，。！？、]+"#, options: .regularExpression) else { return nil }
+        return URL(string: String(t[r]))
+    }
+}
+
+/// 在手机上用一个看不见的网页打开分享页（和用户自己用 Safari 打开一样），等视频开始加载后取出视频地址和文案
+@MainActor
+final class WebVideoGrabber: NSObject, WKNavigationDelegate {
+    private static var live: WebVideoGrabber?
+    private let web: WKWebView
+    private var cont: CheckedContinuation<JSONValue?, Never>?
+    private var page: URL
+
+    private init(_ url: URL) {
+        page = url
+        let cfg = WKWebViewConfiguration()
+        cfg.allowsInlineMediaPlayback = true
+        cfg.mediaTypesRequiringUserActionForPlayback = []
+        cfg.websiteDataStore = .nonPersistent()
+        web = WKWebView(frame: CGRect(x: 0, y: 0, width: 390, height: 844), configuration: cfg)
+        web.customUserAgent = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1"
+        super.init()
+        web.navigationDelegate = self
+    }
+
+    static func grab(_ url: URL) async -> JSONValue? {
+        let g = WebVideoGrabber(url)
+        live = g
+        // 放进窗口（不可见）里，视频才会真的加载
+        if let win = UIApplication.shared.connectedScenes.compactMap({ ($0 as? UIWindowScene)?.keyWindow }).first {
+            g.web.alpha = 0.01
+            g.web.isUserInteractionEnabled = false
+            win.addSubview(g.web)
+        }
+        defer { g.web.removeFromSuperview(); live = nil }
+        return await withCheckedContinuation { c in
+            g.cont = c
+            g.web.load(URLRequest(url: url))
+            Task { @MainActor in await g.poll() }
+        }
+    }
+
+    private static let js = #"""
+    (() => {
+      const vids = [...document.querySelectorAll('video')].map(v => v.currentSrc || v.src || (v.querySelector('source')||{}).src || '')
+        .filter(s => s.startsWith('http'));
+      vids.forEach(() => { try { document.querySelector('video').muted = true; document.querySelector('video').play(); } catch(e) {} });
+      const meta = n => (document.querySelector(`meta[property="${n}"],meta[name="${n}"]`) || {}).content || '';
+      const imgs = [...document.querySelectorAll('img')].filter(i => i.naturalWidth >= 400).map(i => i.currentSrc || i.src).filter(s => s.startsWith('http'));
+      return JSON.stringify({video: vids[0] || '', title: meta('og:title') || document.title || '', desc: meta('description') || meta('og:description') || '',
+        cover: meta('og:image') || '', images: imgs.slice(0, 9), host: location.host, body: (document.body ? document.body.innerText : '').slice(0, 1200)});
+    })()
+    """#
+
+    private func poll() async {
+        var last: [String: JSONValue] = [:]
+        for k in 0..<36 {          // 最多等 18 秒
+            try? await Task.sleep(nanoseconds: 500_000_000)
+            guard cont != nil else { return }
+            if let s = try? await web.evaluateJavaScript(Self.js) as? String, let d = s.data(using: .utf8),
+               let v = try? JSONDecoder().decode(JSONValue.self, from: d) {
+                last = v.obj
+                if !v["video"].str.isEmpty { break }
+                if k > 16, !v["images"].arr.isEmpty, v["host"].str.contains("xiaohongshu") { break }   // 小红书图文笔记
+            }
+        }
+        finish(last)
+    }
+
+    private func finish(_ o: [String: JSONValue]) {
+        guard let c = cont else { return }
+        cont = nil
+        let video = o["video"]?.str ?? ""
+        let images = video.isEmpty ? (o["images"]?.strs ?? []) : []
+        guard !video.isEmpty || !images.isEmpty else { c.resume(returning: nil); return }
+        let host = o["host"]?.str ?? ""
+        let platform = host.contains("douyin") ? "抖音" : host.contains("xiaohongshu") ? "小红书" : host.contains("bilibili") ? "B站" : "网页"
+        var desc = o["desc"]?.str ?? ""
+        if desc.count < 8 { desc = o["body"]?.str ?? desc }
+        let title = (o["title"]?.str ?? "").replacingOccurrences(of: " - 抖音", with: "").replacingOccurrences(of: " - 小红书", with: "")
+        c.resume(returning: .object([
+            "platform": .string(platform), "title": .string(title), "text": .string(String(desc.prefix(1500))), "author": .string(""),
+            "video": .string(video), "images": .array(images.map { .string($0) }), "cover": .string(o["cover"]?.str ?? ""),
+            "headers": .object(["User-Agent": .string(web.customUserAgent ?? ""), "Referer": .string((web.url ?? page).absoluteString)]),
+        ]))
     }
 }
 
