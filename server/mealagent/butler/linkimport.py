@@ -53,10 +53,10 @@ def _get(client: httpx.Client, url: str, **kw) -> httpx.Response:
 
 def _json_after(html: str, marker: str) -> dict:
     """从页面脚本里取出 `marker = {...}` 这一段 JSON（小红书的 undefined 换成 null）。"""
-    i = html.find(marker)
-    if i < 0:
+    m = re.search(re.escape(marker) + r"\s*=\s*\{", html)
+    if not m:
         return {}
-    j = html.find("{", i)
+    j = m.end() - 1
     depth, k, in_str, esc = 0, j, False, False
     while k < len(html):
         c = html[k]
@@ -108,8 +108,10 @@ def _douyin(client: httpx.Client, url: str) -> dict:
     vid = m.group(1)
     pr = _get(client, f"https://www.iesdouyin.com/share/video/{vid}/")
     page = pr.text
-    DEBUG.update({"final": str(pr.url), "len": len(page), "router": "_ROUTER_DATA" in page, "head": page[:600]})
     data = _json_after(page, "window._ROUTER_DATA")
+    k = page.find("_ROUTER_DATA")
+    DEBUG.update({"final": str(pr.url), "len": len(page), "parsed": bool(data), "keys": list(data.keys())[:5] if data else [],
+                  "around": page[k - 40:k + 400] if k >= 0 else ""})
     item = (_walk(data, "item_list") or [None])[0] or {}
     if not item:
         raise LinkError("抖音没有返回这条视频的信息（可能需要登录或已删除）")
