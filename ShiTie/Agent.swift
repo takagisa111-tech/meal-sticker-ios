@@ -230,7 +230,8 @@ final class Butler: ObservableObject {
     }
 
     /// 发一段处理好的视频：关键帧当图片发，配音转写和字幕放在 video 里
-    func sendVideo(_ text: String, frames: [(UIImage, Double)], duration: Double, transcript: String, ocr: [String], store: Store) {
+    func sendVideo(_ text: String, frames: [(UIImage, Double)], duration: Double, transcript: String, ocr: [String],
+                   caption: String = "", source: String = "", store: Store) {
         guard !streaming else { return }
         var u = ChatMessage(role: "user", text: text)
         var fr: [JSONValue] = []
@@ -240,9 +241,36 @@ final class Butler: ObservableObject {
             fr.append(.object(["id": .string(name), "t": .number(t)]))
         }
         u.video = .object(["duration": .number(duration), "transcript": .string(transcript),
-                           "ocr": .array(ocr.map { .string($0) }), "frames": .array(fr)])
+                           "ocr": .array(ocr.map { .string($0) }), "frames": .array(fr),
+                           "caption": .string(caption), "source": .string(source)])
         messages.append(u)
         start(store: store)
+    }
+
+    /// 一次发几张图（小红书图文笔记）
+    func sendImages(_ text: String, images: [UIImage], store: Store) {
+        guard !streaming, !images.isEmpty else { return }
+        var u = ChatMessage(role: "user", text: text)
+        u.images = images.prefix(6).map { saveImage($0) }
+        messages.append(u)
+        start(store: store)
+    }
+
+    /// 粘贴的分享文字 → 服务器解析出视频直链 / 图片、文案
+    func resolveLink(_ text: String) async throws -> JSONValue {
+        guard let url = URL(string: AgentConfig.url.trimmingCharacters(in: CharacterSet(charactersIn: "/")) + "/api/resolve") else {
+            throw NSError(domain: "link", code: 0, userInfo: [NSLocalizedDescriptionKey: "服务器地址不对"])
+        }
+        var req = URLRequest(url: url, timeoutInterval: 40)
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = try JSONSerialization.data(withJSONObject: ["text": text])
+        let (d, resp) = try await URLSession.shared.data(for: req)
+        let v = try JSONDecoder().decode(JSONValue.self, from: d)
+        if (resp as? HTTPURLResponse)?.statusCode != 200 || !v["error"].str.isEmpty {
+            throw NSError(domain: "link", code: 1, userInfo: [NSLocalizedDescriptionKey: v["error"].str.isEmpty ? "解析失败（服务器可能在启动，过半分钟再试）" : v["error"].str])
+        }
+        return v
     }
 
     static func diskImage(_ name: String) -> UIImage? {

@@ -181,6 +181,8 @@ struct VideoImportView: View {
     @EnvironmentObject var store: Store
     @Environment(\.dismiss) private var dismiss
     let url: URL
+    var caption = ""        // 链接导入时：视频文案
+    var source = ""         // 「抖音 @某某」
     @StateObject private var dg = VideoDigester()
     @State private var note = ""
 
@@ -210,15 +212,16 @@ struct VideoImportView: View {
                         }
                         .animation(.spring(duration: 0.35), value: dg.thumbs.count)
                     }
+                    if !caption.isEmpty { TranscriptBox(title: "视频文案", icon: "text.quote", lines: [caption]) }
                     if !dg.captions.isEmpty { TranscriptBox(title: "画面字幕 \(dg.captions.count) 条", icon: "captions.bubble", lines: dg.captions) }
                     if !dg.heard.isEmpty { TranscriptBox(title: "听到的配音", icon: "waveform", lines: dg.heard) }
                     if dg.done {
                         TextField("补充一句（可不填），比如「我只有空气炸锅」", text: $note, axis: .vertical)
                             .font(.system(size: 15)).padding(12).surface()
                         Button {
-                            let t = "把这个视频做成菜谱" + (note.isEmpty ? "" : "。" + note)
+                            let t = "把这个视频做成菜谱" + (source.isEmpty ? "" : "（\(source)）") + (note.isEmpty ? "" : "。" + note)
                             butler.sendVideo(t, frames: dg.keyframes, duration: dg.duration, transcript: dg.heard.joined(separator: "\n"),
-                                             ocr: dg.captions, store: store)
+                                             ocr: dg.captions, caption: caption, source: source, store: store)
                             dismiss()
                         } label: { Label("交给管家整理", systemImage: "sparkles") }
                         .buttonStyle(PrimaryButton())
@@ -243,7 +246,7 @@ private struct TranscriptBox: View {
         VStack(alignment: .leading, spacing: 6) {
             Label(title, systemImage: icon).font(.system(size: 12.5, weight: .semibold)).foregroundStyle(Color.ink2)
             ForEach(Array(lines.suffix(8).enumerated()), id: \.offset) { _, l in
-                Text(l).font(.system(size: 12.5)).foregroundStyle(Color.ink).lineLimit(2)
+                Text(l).font(.system(size: 12.5)).foregroundStyle(Color.ink).lineLimit(4)
             }
             if lines.count > 8 { Text("…共 \(lines.count) 行").font(.system(size: 11)).foregroundStyle(Color.ink3) }
         }
@@ -269,6 +272,103 @@ struct VideoStrip: View {
             let v = message.video ?? .null
             Text("🎬 \(VideoDigester.mmss(v["duration"].num)) · 字幕 \(v["ocr"].arr.count) 条 · 配音 \(v["transcript"].str.isEmpty ? "无" : "已转写")")
                 .font(.system(size: 11)).foregroundStyle(Color.ink3)
+        }
+    }
+}
+
+// MARK: - 粘贴链接导入
+
+/// 抖音 / 小红书 / B 站的分享文字里有没有链接
+func recipeLinkIn(_ text: String) -> Bool {
+    text.range(of: #"https?://[^\s]*(douyin\.com|xiaohongshu\.com|xhslink\.com|bilibili\.com|b23\.tv)"#, options: .regularExpression) != nil
+}
+
+/// 粘贴分享链接：服务器解析 → 手机下载视频 → 走和相册视频一样的本地处理；图文笔记直接把图交给管家
+struct LinkImportView: View {
+    @EnvironmentObject var butler: Butler
+    @EnvironmentObject var store: Store
+    @Environment(\.dismiss) private var dismiss
+    let text: String
+    @State private var stage = "解析链接"
+    @State private var info: JSONValue?
+    @State private var cover: UIImage?
+    @State private var file: URL?
+    @State private var error: String?
+
+    var body: some View {
+        if let file, let info {
+            VideoImportView(url: file, caption: info["text"].str,
+                            source: info["platform"].str + (info["author"].str.isEmpty ? "" : " @" + info["author"].str))
+        } else {
+            NavigationStack {
+                VStack(alignment: .leading, spacing: 16) {
+                    if let info {
+                        HStack(alignment: .top, spacing: 12) {
+                            if let cover {
+                                Image(uiImage: cover).resizable().scaledToFill().frame(width: 84, height: 112).clipped()
+                                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                            }
+                            VStack(alignment: .leading, spacing: 6) {
+                                Text(info["platform"].str + (info["author"].str.isEmpty ? "" : " · @" + info["author"].str))
+                                    .font(.system(size: 12, weight: .semibold)).foregroundStyle(Color.brand)
+                                Text(info["title"].str.isEmpty ? info["text"].str : info["title"].str)
+                                    .font(.system(size: 15, weight: .semibold)).foregroundStyle(Color.ink).lineLimit(3)
+                                if !info["title"].str.isEmpty {
+                                    Text(info["text"].str).font(.system(size: 12.5)).foregroundStyle(Color.ink2).lineLimit(4)
+                                }
+                            }
+                        }
+                        .padding(12).surface()
+                    }
+                    if let error {
+                        Label(error, systemImage: "exclamationmark.triangle").font(.system(size: 14)).foregroundStyle(Color.tomato)
+                        Text("也可以在抖音 / 小红书里「保存到相册」，再用「视频变菜谱」从相册选。").font(.system(size: 12.5)).foregroundStyle(Color.ink2)
+                    } else {
+                        HStack(spacing: 10) { ProgressView(); Text(stage).font(.system(size: 15)).foregroundStyle(Color.ink2) }
+                    }
+                    Spacer()
+                }
+                .padding(16)
+                .background(PageBackground())
+                .navigationTitle("链接变菜谱").navigationBarTitleDisplayMode(.inline)
+                .toolbar { ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } } }
+            }
+            .task { await run() }
+        }
+    }
+
+    private func download(_ s: String, headers: JSONValue, ext: String) async throws -> URL {
+        guard let u = URL(string: s) else { throw URLError(.badURL) }
+        var req = URLRequest(url: u, timeoutInterval: 90)
+        for (k, v) in headers.obj { req.setValue(v.str, forHTTPHeaderField: k) }
+        let (tmp, resp) = try await URLSession.shared.download(for: req)
+        if let h = resp as? HTTPURLResponse, h.statusCode >= 400 { throw URLError(.badServerResponse) }
+        let dst = FileManager.default.temporaryDirectory.appendingPathComponent("link-" + UUID().uuidString).appendingPathExtension(ext)
+        try FileManager.default.moveItem(at: tmp, to: dst)
+        return dst
+    }
+
+    private func run() async {
+        do {
+            let v = try await butler.resolveLink(text)
+            info = v
+            if let c = URL(string: v["cover"].str), let r = try? await URLSession.shared.data(from: c) { cover = UIImage(data: r.0) }
+            if !v["video"].str.isEmpty {
+                stage = "下载视频…"
+                file = try await download(v["video"].str, headers: v["headers"], ext: "mp4")
+            } else {
+                stage = "下载图片…"
+                var imgs: [UIImage] = []
+                for s in v["images"].strs.prefix(6) {
+                    if let f = try? await download(s, headers: v["headers"], ext: "jpg"), let d = try? Data(contentsOf: f), let i = UIImage(data: d) { imgs.append(i) }
+                }
+                guard !imgs.isEmpty else { throw URLError(.cannotDecodeContentData) }
+                let t = "把这篇\(v["platform"].str)笔记整理成菜谱" + (v["title"].str.isEmpty ? "" : "「\(v["title"].str)」") + "。笔记文案：" + v["text"].str
+                butler.sendImages(t, images: imgs, store: store)
+                dismiss()
+            }
+        } catch {
+            self.error = (error as NSError).domain == "link" ? error.localizedDescription : "下载失败：\(error.localizedDescription)"
         }
     }
 }
@@ -526,12 +626,13 @@ struct RecipeBookView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
                     HStack(spacing: 10) {
-                        NewTile(icon: "film", title: "视频变菜谱") { dismiss(); onNew("video") }
+                        NewTile(icon: "link", title: "粘贴链接") { dismiss(); onNew("link") }
+                        NewTile(icon: "film", title: "相册视频") { dismiss(); onNew("video") }
                         NewTile(icon: "mic", title: "录家传菜谱") { dismiss(); onNew("voice") }
                         NewTile(icon: "doc.text.viewfinder", title: "手写菜谱") { dismiss(); onNew("photo") }
                     }
                     if butler.book.isEmpty {
-                        Text("还没有存菜谱。把收藏的做菜视频、妈妈的拿手菜、手写的老菜谱交给管家，整理好后点「存进菜谱本」。")
+                        Text("还没有存菜谱。把抖音 / 小红书 / B 站的做菜链接、妈妈的拿手菜、手写的老菜谱交给管家，整理好后点「存进菜谱本」。")
                             .font(.system(size: 13)).foregroundStyle(Color.ink2).padding(.top, 20)
                     } else {
                         LazyVGrid(columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)], spacing: 12) {

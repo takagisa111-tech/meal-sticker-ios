@@ -23,6 +23,8 @@ struct ButlerView: View {
     @State private var loadingVideo = false
     @State private var interview = false
     @State private var recipePhoto = false
+    @State private var link: LinkText?
+    @State private var pasteHint = false
 
     var body: some View {
         NavigationStack {
@@ -83,6 +85,10 @@ struct ButlerView: View {
             }
         }
         .sheet(item: $movie) { m in VideoImportView(url: m.url) }
+        .sheet(item: $link) { l in LinkImportView(text: l.text) }
+        .alert("剪贴板里没有链接", isPresented: $pasteHint) { Button("好") {} } message: {
+            Text("在抖音 / 小红书 / B 站点「分享 → 复制链接」，再回来点「粘贴视频链接」；也可以直接把分享文字粘贴到输入框发送。")
+        }
         .fullScreenCover(isPresented: $interview) { InterviewView() }
         .photosPicker(isPresented: $showVideo, selection: $videoItem, matching: .videos)
         .onChange(of: videoItem) { _, item in
@@ -120,12 +126,18 @@ struct ButlerView: View {
         butler.send(text, image: nil, store: store)
     }
 
-    /// 菜谱收集的三个入口
+    private func pasteLink() {
+        let t = UIPasteboard.general.string ?? ""
+        if recipeLinkIn(t) { link = LinkText(text: t) } else { pasteHint = true }
+    }
+
+    /// 菜谱收集的几个入口
     private func startRecipe(_ kind: String) {
         Task {
             try? await Task.sleep(nanoseconds: 450_000_000)   // 等菜谱本关掉再弹下一个
             switch kind {
             case "video": showVideo = true
+            case "link": pasteLink()
             case "voice": interview = true
             default: recipePhoto = true; showLibrary = true
             }
@@ -189,7 +201,8 @@ struct ButlerView: View {
                     Button { showCamera = true } label: { Label("拍照", systemImage: "camera") }
                     Button { showLibrary = true } label: { Label("从相册选", systemImage: "photo") }
                     Divider()
-                    Button { showVideo = true } label: { Label("视频变菜谱", systemImage: "film") }
+                    Button { pasteLink() } label: { Label("粘贴视频链接（抖音 / 小红书 / B站）", systemImage: "link") }
+                    Button { showVideo = true } label: { Label("相册视频变菜谱", systemImage: "film") }
                     Button { interview = true } label: { Label("录家传菜谱", systemImage: "mic.badge.plus") }
                     Button { recipePhoto = true; showLibrary = true } label: { Label("手写菜谱照片", systemImage: "doc.text.viewfinder") }
                 } label: {
@@ -230,7 +243,11 @@ struct ButlerView: View {
                 } else {
                     let ready = !input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || photo != nil
                     Button {
-                        butler.send(input, image: photo, store: store)
+                        if photo == nil && recipeLinkIn(input) {
+                            link = LinkText(text: input)      // 粘贴的分享链接：直接走「链接变菜谱」
+                        } else {
+                            butler.send(input, image: photo, store: store)
+                        }
                         input = ""; photo = nil
                     } label: {
                         Image(systemName: "arrow.up").font(.system(size: 16, weight: .bold)).foregroundStyle(.white)
@@ -250,6 +267,11 @@ struct ButlerView: View {
         .padding(.bottom, 8)
         .background(Color.paper.opacity(0.96).ignoresSafeArea(edges: .bottom))
     }
+}
+
+struct LinkText: Identifiable {
+    let text: String
+    var id: String { text }
 }
 
 enum ButlerSheet: String, Identifiable {

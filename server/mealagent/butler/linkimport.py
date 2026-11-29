@@ -17,6 +17,7 @@ UA = ("Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.
 HOSTS = ("douyin.com", "iesdouyin.com", "xiaohongshu.com", "xhslink.com", "bilibili.com", "b23.tv")
 URL_RE = re.compile(r"https?://[A-Za-z0-9.\-]+(?:/[^\s，。！？、一-鿿]*)?")
 _hits: dict[str, list[float]] = {}
+DEBUG: dict = {}   # 最近一次解析的诊断信息（/api/resolve?debug=1 时一起返回）
 
 
 class LinkError(Exception):
@@ -105,7 +106,9 @@ def _douyin(client: httpx.Client, url: str) -> dict:
     if not m:
         raise LinkError("没认出这是哪条抖音视频")
     vid = m.group(1)
-    page = _get(client, f"https://www.iesdouyin.com/share/video/{vid}/").text
+    pr = _get(client, f"https://www.iesdouyin.com/share/video/{vid}/")
+    page = pr.text
+    DEBUG.update({"final": str(pr.url), "len": len(page), "router": "_ROUTER_DATA" in page, "head": page[:600]})
     data = _json_after(page, "window._ROUTER_DATA")
     item = (_walk(data, "item_list") or [None])[0] or {}
     if not item:
@@ -149,10 +152,15 @@ def _xhs(client: httpx.Client, url: str) -> dict:
 def _bili(client: httpx.Client, url: str) -> dict:
     r = _get(client, url)
     m = re.search(r"(BV[0-9A-Za-z]{10})", str(r.url)) or re.search(r"(BV[0-9A-Za-z]{10})", url)
-    if not m:
+    a = re.search(r"/av(\d+)", str(r.url)) or re.search(r"/av(\d+)", url)
+    if not m and not a:
         raise LinkError("没认出这是哪个 B 站视频")
-    bvid = m.group(1)
-    info = client.get(f"https://api.bilibili.com/x/web-interface/view?bvid={bvid}").json().get("data") or {}
+    key = {"bvid": m.group(1)} if m else {"aid": a.group(1)}
+    hdr = {"Referer": "https://www.bilibili.com/"}
+    vr = client.get("https://api.bilibili.com/x/web-interface/view", params=key, headers=hdr)
+    DEBUG.update({"bili_view": vr.status_code, "head": vr.text[:300]})
+    info = vr.json().get("data") or {}
+    bvid = info.get("bvid") or key.get("bvid")
     if not info:
         raise LinkError("B 站没有返回这个视频的信息")
     play = client.get("https://api.bilibili.com/x/player/playurl",

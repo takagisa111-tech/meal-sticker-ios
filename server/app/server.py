@@ -64,10 +64,12 @@ async def resolve_link(request: Request):
         raise HTTPException(429, "太频繁了，过一分钟再试")
     body = await request.json()
     import asyncio
+    linkimport.DEBUG.clear()
     try:
-        return await asyncio.to_thread(linkimport.resolve, str(body.get("text") or "")[:2000])
+        out = await asyncio.to_thread(linkimport.resolve, str(body.get("text") or "")[:2000])
+        return {**out, **({"debug": linkimport.DEBUG} if body.get("debug") else {})}
     except linkimport.LinkError as e:
-        return JSONResponse({"error": str(e)}, status_code=422)
+        return JSONResponse({"error": str(e), **({"debug": linkimport.DEBUG} if body.get("debug") else {})}, status_code=422)
 
 
 @app.post("/api/agent")

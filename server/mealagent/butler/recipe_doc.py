@@ -156,7 +156,8 @@ def _material(tb, source: str, text: str, image_ids: list[str]) -> tuple[str, st
     v = tb.ctx.video or {}
     if source == "video" and v:
         frames = [f.get("id") for f in v.get("frames", []) if f.get("id") in tb.ctx.images][:8]
-        lines = [f'视频时长 {round(_num(v.get("duration")))} 秒。',
+        lines = [f'视频时长 {round(_num(v.get("duration")))} 秒。' + (f'来源：{v["source"]}。' if v.get("source") else ""),
+                 *([f'【视频文案（作者写的，常有用料和克数）】\n{str(v["caption"])[:1500]}'] if v.get("caption") else []),
                  "【配音转写】\n" + (str(v.get("transcript") or "（没有配音或没听清）")[:5000]),
                  "【画面字幕 OCR】\n" + ("\n".join(str(x) for x in v.get("ocr", []))[:2500] or "（没有）"),
                  "【关键帧】按顺序：" + "、".join(f'{f.get("id")}（{f.get("t", 0):.0f}s）' for f in v.get("frames", []) if f.get("id") in frames)]
@@ -164,8 +165,10 @@ def _material(tb, source: str, text: str, image_ids: list[str]) -> tuple[str, st
             lines.append("【用户补充】" + text)
         return "一段做菜短视频（抖音 / 小红书等）", "\n\n".join(lines), [tb.ctx.images[f] for f in frames], frames
     if source == "photo":
-        ids = [i for i in (image_ids or list(tb.ctx.images)) if i in tb.ctx.images][:4]
-        return "手写或印刷的菜谱照片（可能字迹潦草）", "请先读出图片里的文字再整理。" + (f"\n用户补充：{text}" if text else ""), \
+        ids = [i for i in (image_ids or list(tb.ctx.images)) if i in tb.ctx.images][:6]
+        note = text or (tb.history_user[-1] if tb.history_user else "")
+        return "菜谱照片：手写 / 印刷的菜谱，或小红书等图文笔记的图片（成品图、步骤图、写着配方的图）", \
+            "先读出图片里的文字，再结合文案整理；成品图里看不出的用料以文案为准。" + (f"\n文案 / 用户补充：{note[:1500]}" if note else ""), \
             [tb.ctx.images[i] for i in ids], []
     # 口述：整段采访对话（管家的问题 + 长辈的回答，「一个小时左右吧」要结合问题才知道说的是什么）
     talk = []
