@@ -31,6 +31,7 @@ from .tools import LABELS, SCHEMAS, Turn, summarize
 MAX_STEPS = 8
 REF = re.compile(r"\[\[([A-Z]{1,2}\d{1,3}[a-z]?)\]\]")
 MEMO = re.compile(r"〔draft (D[0-9a-f]{5})〕(\{.*?\})〔/draft〕", re.S)
+DOC = re.compile(r"〔recipe (K[0-9a-f]{5})〕(\{.*?\})〔/recipe〕", re.S)
 WEEKDAY = "一二三四五六日"
 
 
@@ -43,23 +44,29 @@ def _system(ctx: Ctx, user_text: str) -> str:
         who=f'{m.get("name") or "我"}（id={m["id"]}）', today_status=ctx.today_status(),
         fridge="、".join(ctx.fridge) if ctx.fridge else "（没有登记）", members=ctx.describe_members(),
         memories="\n".join(f'- [{x.get("id", "")}] {x["text"]}' for x in mem) if mem else "（还没有）",
-        taste=ctx.taste_line())
+        taste=ctx.taste_line(),
+        book="\n".join(f'- {r.get("id")} {r.get("title")}' + (f'（{r["author"]}的）' if r.get("author") else "") for r in ctx.my_recipes[:40]) or "（还没有）")
 
 
 def _history(body: dict) -> tuple[list[dict], dict]:
-    """App 发来的对话历史 → 模型消息。助手消息后面带着上一轮的 memo（卡片摘要），从里面恢复记录草稿。"""
+    """App 发来的对话历史 → 模型消息。助手消息后面带着上一轮的 memo（卡片摘要），从里面恢复记录草稿和整理中的菜谱。"""
     msgs, drafts = [], {}
-    for x in body.get("messages", [])[-24:]:
+    raw = body.get("messages", [])[-24:]
+    for n, x in enumerate(raw):
         role, text = x.get("role"), str(x.get("content") or "")
         if role not in ("user", "assistant") or not text.strip():
             continue
         if role == "assistant":
-            for did, js in MEMO.findall(text):
-                try:
-                    drafts[did] = json.loads(js)
-                except json.JSONDecodeError:
-                    pass
+            for pat in (MEMO, DOC):
+                for did, js in pat.findall(text):
+                    try:
+                        drafts[did] = json.loads(js)
+                    except json.JSONDecodeError:
+                        pass
             text = MEMO.sub(lambda mm: f"〔记录卡片 {mm.group(1)}〕", text)
+            text = DOC.sub(lambda mm: f"〔菜谱草稿 {mm.group(1)}〕", text)
+        if role == "user" and n == len(raw) - 1 and body.get("video"):
+            text += f'\n[附视频 {round(float(body["video"].get("duration") or 0))} 秒，手机已转写配音、截了 {len(body["video"].get("frames") or [])} 张关键帧]'
         for iid in x.get("image_ids") or []:
             text += f"\n[附图 image_id={iid}]"
         msgs.append({"role": role, "content": text[:6000]})
@@ -73,6 +80,8 @@ def _memo(turn: Turn, final: str) -> str:
         keep = {k: d[k] for k in ("id", "member_id", "slot", "date", "title", "emoji", "cuisine", "methods", "flags", "foods",
                                   "kcal", "protein", "carbs", "fat", "fiber", "comment", "question", "image_id", "source")}
         parts.append(f"〔draft {did}〕{json.dumps(keep, ensure_ascii=False)}〔/draft〕")
+    for kid in turn.new_docs:
+        parts.append(f"〔recipe {kid}〕{json.dumps(turn.docs[kid], ensure_ascii=False)}〔/recipe〕")
     for rid in dict.fromkeys(REF.findall(final)):
         if rid in turn.recipes:
             parts.append(f"〔菜谱 {rid} {turn.recipes[rid]['title']}〕")
@@ -94,6 +103,8 @@ def _cards(turn: Turn, final: str) -> list[dict]:
     cards = []
     for did in turn.new_drafts:
         cards.append({"kind": "meal", **turn.drafts[did]})
+    for kid in turn.new_docs:
+        cards.append({**turn.docs[kid], "kind": "recipe_doc"})
     order = {"journal": 0, "occasion": 1, "menu": 2, "plan": 3}
     cards += sorted([c for c in turn.cards if c["kind"] in order], key=lambda c: order[c["kind"]])
     refs = list(dict.fromkeys(REF.findall(final)))
@@ -149,6 +160,7 @@ def run(body: dict) -> Iterator[dict]:
     t0 = time.time()
     stats = RunStats()
     ctx = Ctx.from_request(body.get("context") or {}, body.get("images") or {})
+    ctx.video = body.get("video") or {}
     hist, prior = _history(body)
     if not hist or hist[-1]["role"] != "user":
         yield {"type": "error", "message": "没有收到你的消息"}
@@ -161,7 +173,8 @@ def run(body: dict) -> Iterator[dict]:
             ev["step"] = current["step"]
         q.put(ev)
 
-    turn = Turn(ctx, stats, emit, prior)
+    turn = Turn(ctx, stats, emit, {k: v for k, v in prior.items() if k.startswith("D")},
+                {k: v for k, v in prior.items() if k.startswith("K")}, [m["content"] for m in hist if m["role"] == "user"])
     msgs = [{"role": "system", "content": _system(ctx, hist[-1]["content"])}] + hist
     final = ""
     try:

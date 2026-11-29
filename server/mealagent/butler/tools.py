@@ -73,7 +73,8 @@ def _clean_food(f: dict, pet: bool) -> dict | None:
 class Turn:
     """一轮对话里的工具状态。emit 用来把内层进度（plan_week 的子步骤、记忆写入）实时推给 App。"""
 
-    def __init__(self, ctx: Ctx, stats: RunStats, emit: Callable[[dict], None], prior_drafts: dict | None = None):
+    def __init__(self, ctx: Ctx, stats: RunStats, emit: Callable[[dict], None], prior_drafts: dict | None = None,
+                 prior_docs: dict | None = None, history_user: list[str] | None = None):
         self.ctx, self.stats, self.emit = ctx, stats, emit
         self.drafts: dict[str, dict] = dict(prior_drafts or {})   # 包括之前几轮的草稿（从 memo 里恢复）
         self.new_drafts: list[str] = []
@@ -81,6 +82,9 @@ class Turn:
         self.table: dict | None = None
         self.recipes: dict[str, dict] = {}
         self.guides: dict[str, dict] = {}
+        self.docs: dict[str, dict] = {k: v for k, v in (prior_docs or {}).items()}   # 整理中的菜谱（视频 / 口述 / 手写）
+        self.new_docs: list[str] = []
+        self.history_user: list[str] = list(history_user or [])
 
     # ================= 记一餐 =================
     def _who(self, m: dict) -> str:
@@ -384,6 +388,17 @@ class Turn:
         return {"results": out}
 
     def get_recipe(self, recipe_id: str):
+        if recipe_id.startswith("K"):     # 用户菜谱本里的（或正在整理的）
+            from .recipe_doc import from_book
+            d = self.docs.get(recipe_id) or from_book(self, recipe_id)
+            if not d:
+                return {"error": f"菜谱本里没有 {recipe_id}"}
+            self.docs[recipe_id] = d
+            if recipe_id not in self.new_docs:
+                self.new_docs.append(recipe_id)
+            return {"recipe_id": recipe_id, "title": d.get("title"), "kcal_per_serving": d.get("kcal_per_serving"),
+                    "amounts": [f'{i.get("name")} {i.get("amount")}' for i in d.get("ingredients", [])],
+                    "steps": [x.get("text") for x in d.get("steps", [])], "note": "卡片已展示"}
         rs, _ = recipe_db()
         r = next((x for x in rs if x["id"] == recipe_id), None)
         if not r:
@@ -415,6 +430,19 @@ class Turn:
             return {"error": "宠物不需要排菜单，建议按目标热量喂主粮"}
         res = run_plan(self, m, max(2, min(int(days or 7), 7)), requirements, kcal_min, kcal_max)
         return res
+
+    # ================= 菜谱收集：视频 / 口述 / 手写 =================
+    def extract_recipe(self, source: str = "video", text: str = "", author: str = "", image_ids: list | None = None):
+        from .recipe_doc import extract
+        return extract(self, source, text, author, image_ids)
+
+    def update_recipe(self, doc_id: str, answer: str):
+        from .recipe_doc import update
+        return update(self, doc_id, answer)
+
+    def healthify_recipe(self, doc_id: str):
+        from .recipe_doc import healthify
+        return healthify(self, doc_id)
 
     # ================= 安全 / 指南 =================
     def check_food_safety(self, foods: list, member_id: str | None = None):
@@ -677,6 +705,11 @@ SCHEMAS = [
     _f("plan_week", "给一位家庭成员排 N 天（默认 7 天）晚饭菜单：内部会检索菜谱，并用程序检查热量、不重复、鱼和蔬菜次数、过敏忌口、工作日难度、优先用冰箱食材，全部通过才返回。",
        {"days": I, "member_id": MID, "requirements": {**S, "description": "用户额外的要求"}, "kcal_min": N, "kcal_max": N,
         "start_date": {**S, "description": "第一天 YYYY-MM-DD（用户说「下周一到周五」就填下周一、days=5）；不填从明天开始"}}),
+    _f("extract_recipe", "把做菜视频（手机已转写好配音、字幕并截了关键帧）、手写 / 印刷菜谱照片、或家人口述的做法整理成一份结构化菜谱卡片（步骤配视频截图）。程序会找出「适量」「炖烂」这类说不清的地方。",
+       {"source": {"type": "string", "enum": ["video", "photo", "voice"]}, "text": {**S, "description": "用户的补充说明；口述时写这道菜叫什么、谁讲的"},
+        "author": {**S, "description": "谁的菜谱，如「妈妈」「外婆」"}, "image_ids": A}, ["source"]),
+    _f("update_recipe", "用户回答了追问或补充了做法后，修改正在整理的菜谱（把模糊的量和时间改具体，加步骤）。", {"doc_id": S, "answer": {**S, "description": "用户原话"}}, ["doc_id", "answer"]),
+    _f("healthify_recipe", "给一份整理好的菜谱出「还是这个味儿但更健康」的改法（最多 4 处，减油减糖减盐换瘦肉），按当前成员的目标和健康情况。", {"doc_id": S}, ["doc_id"]),
     _f("check_food_safety", "用确定性规则检查食物对某位成员是否安全：过敏原、忌口、猫狗有毒食物、老人咀嚼。", {"foods": A, "member_id": MID}, ["foods"]),
     _f("search_guidelines", "检索膳食指南知识库（《中国居民膳食指南 2022》、老年人膳食指南、ASPCA/AVMA 宠物食物安全），返回带编号的原文要点。",
        {"query": S, "member_id": MID}, ["query"]),
@@ -723,6 +756,7 @@ LABELS = {
     "add_to_shopping_list": ("🛒", "整理购物清单"), "design_journal": ("🎨", "设计手账排版"),
     "edit_meal": ("✏️", "修改记录"), "delete_meal": ("🗑️", "准备删除记录"), "update_settings": ("⚙️", "修改设置"),
     "share_journal": ("📤", "准备导出分享"), "create_reminder": ("⏰", "设提醒"), "plan_occasion": ("🍽️", "按每位客人排菜并检查"),
+    "extract_recipe": ("🎬", "整理成菜谱"), "update_recipe": ("✍️", "把说不清的改具体"), "healthify_recipe": ("🥗", "出健康版"),
     "taste_profile": ("👅", "看你的口味画像"), "order_takeout": ("🛵", "准备外卖下单"), "find_restaurants": ("📍", "找附近的店"),
 }
 
@@ -777,6 +811,11 @@ def summarize(name: str, args: dict, res) -> str:
             return f'{res.get("style")} · {res.get("title")} · {len(res.get("decorations", []))} 个装饰'
         if name == "get_recipe":
             return res.get("title", "")
+        if name in ("extract_recipe", "update_recipe"):
+            v = res.get("still_vague", [])
+            return f'{res.get("title")} · {len(res.get("ingredients", []))} 样用料 · {res.get("steps")} 步' + (f" · 还有 {len(v)} 处要问" if v else " · 全部清楚")
+        if name == "healthify_recipe":
+            return f'每份 {res.get("kcal_before")} → {res.get("kcal_after")} kcal · {len(res.get("changes", []))} 处改动'
     except Exception:  # noqa: BLE001
         pass
     return ""

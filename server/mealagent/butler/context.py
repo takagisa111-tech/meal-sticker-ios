@@ -58,6 +58,8 @@ class Ctx:
     images: dict[str, str] = field(default_factory=dict)
     day: dict = field(default_factory=dict)          # 今天的心情、喝水、小记
     taste: list[dict] = field(default_factory=list)  # 口味反馈：卡片上的 👍/👎、做过的菜
+    video: dict = field(default_factory=dict)        # 这一轮附的视频（手机上转写好的配音、字幕、关键帧 id）
+    my_recipes: list[dict] = field(default_factory=list)  # 用户菜谱本里存的菜谱（视频 / 家传 / 手写整理来的）
     _db: sqlite3.Connection | None = None
 
     @classmethod
@@ -69,7 +71,8 @@ class Ctx:
         today = c.get("today") or dt.date.today().isoformat()
         return cls(today=today, now=c.get("now") or "12:00", member_id=c.get("member_id") or "me", members=members,
                    memories=c.get("memories") or [], records=c.get("records") or [], fridge=c.get("fridge") or [],
-                   images=images or {}, day=c.get("day") or {}, taste=c.get("taste") or [])
+                   images=images or {}, day=c.get("day") or {}, taste=c.get("taste") or [],
+                   my_recipes=[r for r in (c.get("my_recipes") or []) if isinstance(r, dict)][:40])
 
     # ---------- 成员 ----------
     def member(self, mid: str | None = None) -> dict:

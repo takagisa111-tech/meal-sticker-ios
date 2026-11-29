@@ -91,6 +91,7 @@ struct ChatMessage: Codable, Identifiable, Equatable {
     var footer = ""
     var error: String? = nil
     var saved: [String] = []    // 已经记下的草稿 id
+    var video: JSONValue? = nil  // 附的视频（手机上转写好的配音、字幕、关键帧 id）
     var at = Date()
 
     /// 发给模型的文字
@@ -169,11 +170,13 @@ final class Butler: ObservableObject {
     @Published var taste: [TasteEvent] = []
     @Published var streaming = false
     @Published var draft: String?          // 从通知带过来、放进输入框的半句话
+    @Published var book: [JSONValue] = []  // 菜谱本：视频 / 家传口述 / 手写整理出来、用户存下的菜谱
 
     private var task: Task<Void, Never>?
     private var undos: [String: () -> Void] = [:]      // 这次运行里执行过的动作的撤销方法（按 segment id）
     private let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
     private var fileURL: URL { docs.appendingPathComponent("butler.json") }
+    private var bookURL: URL { docs.appendingPathComponent("recipe_book.json") }
     var imageDir: URL { docs.appendingPathComponent("butler", isDirectory: true) }
     private var imageCache: [String: UIImage] = [:]
 
@@ -184,6 +187,7 @@ final class Butler: ObservableObject {
         if let d = try? Data(contentsOf: fileURL), let f = try? dec.decode(ButlerFile.self, from: d) {
             messages = f.messages; memories = f.memories; fridge = f.fridge; taste = f.taste ?? []
         }
+        if let d = try? Data(contentsOf: bookURL), let b = try? JSONDecoder().decode([JSONValue].self, from: d) { book = b }
         // 上次没跑完就被关掉的回复，标成中断
         for i in messages.indices where messages[i].role == "assistant" && messages[i].footer.isEmpty && messages[i].error == nil {
             if messages[i].segments.isEmpty { messages[i].error = "上次没有完成" }
@@ -201,6 +205,49 @@ final class Butler: ObservableObject {
         if let d = try? enc.encode(ButlerFile(messages: Array(messages.suffix(200)), memories: memories, fridge: fridge, taste: Array(taste.suffix(500)))) {
             try? d.write(to: fileURL, options: .atomic)
         }
+    }
+
+    // MARK: 菜谱本
+
+    func inBook(_ id: String) -> Bool { book.contains { $0["id"].str == id } }
+
+    func saveToBook(_ doc: JSONValue) {
+        guard case .object(var o) = doc else { return }
+        o["kind"] = .string("recipe_doc")
+        o["saved_at"] = .string(D.today)
+        book.removeAll { $0["id"].str == doc["id"].str }
+        book.insert(.object(o), at: 0)
+        persistBook()
+    }
+
+    func removeFromBook(_ id: String) {
+        book.removeAll { $0["id"].str == id }
+        persistBook()
+    }
+
+    private func persistBook() {
+        if let d = try? JSONEncoder().encode(book) { try? d.write(to: bookURL, options: .atomic) }
+    }
+
+    /// 发一段处理好的视频：关键帧当图片发，配音转写和字幕放在 video 里
+    func sendVideo(_ text: String, frames: [(UIImage, Double)], duration: Double, transcript: String, ocr: [String], store: Store) {
+        guard !streaming else { return }
+        var u = ChatMessage(role: "user", text: text)
+        var fr: [JSONValue] = []
+        for (img, t) in frames {
+            let name = saveImage(img)
+            u.images.append(name)
+            fr.append(.object(["id": .string(name), "t": .number(t)]))
+        }
+        u.video = .object(["duration": .number(duration), "transcript": .string(transcript),
+                           "ocr": .array(ocr.map { .string($0) }), "frames": .array(fr)])
+        messages.append(u)
+        start(store: store)
+    }
+
+    static func diskImage(_ name: String) -> UIImage? {
+        let dir = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("butler", isDirectory: true)
+        return UIImage(contentsOfFile: dir.appendingPathComponent(name + ".jpg").path)
     }
 
     func image(_ name: String) -> UIImage? {
@@ -513,6 +560,10 @@ final class Butler: ObservableObject {
             return d
         }
         var images: [String: String] = [:]
+        var video: Any? = nil
+        if let last = history.last, last.role == "user", let v = last.video, let o = try? JSONSerialization.jsonObject(with: JSONEncoder().encode(v)) {
+            video = o
+        }
         if let last = history.last, last.role == "user" {
             for name in last.images {
                 if let data = try? Data(contentsOf: imageDir.appendingPathComponent(name + ".jpg")) {
@@ -529,7 +580,11 @@ final class Butler: ObservableObject {
             "taste": taste.suffix(300).map { ["item": $0.item, "kind": $0.kind, "like": $0.like, "tags": $0.tags] as [String: Any] },
             "day": ["mood": store.day(D.today).mood, "water": store.day(D.today).water, "note": store.day(D.today).note] as [String: Any],
         ]
-        let body: [String: Any] = ["messages": msgs, "images": images, "context": ctx]
+        var ctxAll = ctx
+        // 菜谱本给管家看（它可以 get_recipe 打开）；关键帧图片不发，只发 id
+        ctxAll["my_recipes"] = book.prefix(40).compactMap { try? JSONSerialization.jsonObject(with: JSONEncoder().encode($0)) }
+        var body: [String: Any] = ["messages": msgs, "images": images, "context": ctxAll]
+        if let video { body["video"] = video }
         return (try? JSONSerialization.data(withJSONObject: body)) ?? Data()
     }
 

@@ -17,6 +17,12 @@ struct ButlerView: View {
     @FocusState private var focused: Bool
     @StateObject private var speech = SpeechInput()
     @State private var holding = false
+    @State private var videoItem: PhotosPickerItem?
+    @State private var showVideo = false
+    @State private var movie: PickedMovie?
+    @State private var loadingVideo = false
+    @State private var interview = false
+    @State private var recipePhoto = false
 
     var body: some View {
         NavigationStack {
@@ -55,6 +61,7 @@ struct ButlerView: View {
                     Menu {
                         Button { butler.newChat() } label: { Label("新对话", systemImage: "square.and.pencil") }
                         Button { sheet = .memory } label: { Label("管家记得的事（\(butler.memories.count)）", systemImage: "brain") }
+                        Button { sheet = .book } label: { Label("我的菜谱本（\(butler.book.count)）", systemImage: "book") }
                         Button { sheet = .fridge } label: { Label("我的冰箱（\(butler.fridge.count)）", systemImage: "refrigerator") }
                         Button { sheet = .tools } label: { Label("附近餐厅和更多工具", systemImage: "square.grid.2x2") }
                         Divider()
@@ -72,6 +79,19 @@ struct ButlerView: View {
             case .fridge: FridgeListView()
             case .server: AgentServerView()
             case .tools: EatView(onClose: { sheet = nil })
+            case .book: RecipeBookView(onNew: startRecipe)
+            }
+        }
+        .sheet(item: $movie) { m in VideoImportView(url: m.url) }
+        .fullScreenCover(isPresented: $interview) { InterviewView() }
+        .photosPicker(isPresented: $showVideo, selection: $videoItem, matching: .videos)
+        .onChange(of: videoItem) { _, item in
+            guard let item else { return }
+            loadingVideo = true
+            Task {
+                if let m = try? await item.loadTransferable(type: PickedMovie.self) { movie = m }
+                videoItem = nil
+                loadingVideo = false
             }
         }
         .fullScreenCover(isPresented: $showCamera) { CameraPicker { photo = $0 }.ignoresSafeArea() }
@@ -85,7 +105,12 @@ struct ButlerView: View {
         .onChange(of: pickerItem) { _, item in
             guard let item else { return }
             Task {
-                if let d = try? await item.loadTransferable(type: Data.self), let img = UIImage(data: d) { photo = img }
+                if let d = try? await item.loadTransferable(type: Data.self), let img = UIImage(data: d) {
+                    if recipePhoto {
+                        recipePhoto = false
+                        butler.send("把这张手写菜谱整理成菜谱", image: img, store: store)
+                    } else { photo = img }
+                }
                 pickerItem = nil
             }
         }
@@ -93,6 +118,18 @@ struct ButlerView: View {
 
     private func send(_ text: String) {
         butler.send(text, image: nil, store: store)
+    }
+
+    /// 菜谱收集的三个入口
+    private func startRecipe(_ kind: String) {
+        Task {
+            try? await Task.sleep(nanoseconds: 450_000_000)   // 等菜谱本关掉再弹下一个
+            switch kind {
+            case "video": showVideo = true
+            case "voice": interview = true
+            default: recipePhoto = true; showLibrary = true
+            }
+        }
     }
 
     // MARK: 空状态：不放示例，只说明能做什么
@@ -128,6 +165,9 @@ struct ButlerView: View {
                 .padding(12).background(Color.brandSoft).clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
                 .transition(.opacity)
             }
+            if loadingVideo {
+                HStack(spacing: 8) { ProgressView(); Text("正在读取视频…").font(.system(size: 13)).foregroundStyle(Color.ink2); Spacer() }
+            }
             if let e = speech.error, !holding {
                 Text(e).font(.system(size: 12)).foregroundStyle(Color.tomato).frame(maxWidth: .infinity, alignment: .leading)
             }
@@ -148,6 +188,10 @@ struct ButlerView: View {
                 Menu {
                     Button { showCamera = true } label: { Label("拍照", systemImage: "camera") }
                     Button { showLibrary = true } label: { Label("从相册选", systemImage: "photo") }
+                    Divider()
+                    Button { showVideo = true } label: { Label("视频变菜谱", systemImage: "film") }
+                    Button { interview = true } label: { Label("录家传菜谱", systemImage: "mic.badge.plus") }
+                    Button { recipePhoto = true; showLibrary = true } label: { Label("手写菜谱照片", systemImage: "doc.text.viewfinder") }
                 } label: {
                     Image(systemName: "plus").font(.system(size: 17, weight: .semibold)).foregroundStyle(Color.ink)
                         .frame(width: 36, height: 36).background(Color.fill).clipShape(Circle())
@@ -209,7 +253,7 @@ struct ButlerView: View {
 }
 
 enum ButlerSheet: String, Identifiable {
-    case memory, fridge, server, tools
+    case memory, fridge, server, tools, book
     var id: String { rawValue }
 }
 
@@ -220,7 +264,8 @@ struct UserBubble: View {
     let message: ChatMessage
     var body: some View {
         VStack(alignment: .trailing, spacing: 6) {
-            ForEach(message.images, id: \.self) { name in
+            if message.video != nil { VideoStrip(message: message) }
+            ForEach(message.video == nil ? message.images : [], id: \.self) { name in
                 if let img = butler.image(name) {
                     Image(uiImage: img).resizable().scaledToFill().frame(width: 150, height: 150)
                         .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
@@ -483,6 +528,7 @@ struct AgentCardView: View {
         switch card["kind"].str {
         case "meal": MealDraftCard(card: card, message: message, superseded: superseded, send: send)
         case "recipe": RecipeCard(card: card)
+        case "recipe_doc": RecipeDocCard(card: card, message: message)
         case "menu": MenuCard(card: card)
         case "plan": PlanCard(card: card)
         case "table": TableCard(card: card)
@@ -946,6 +992,12 @@ struct CookingView: View {
                 ForEach(Array(steps.enumerated()), id: \.offset) { i, s in
                     VStack(alignment: .leading, spacing: 20) {
                         Text("第 \(i + 1) 步").font(.system(size: 15, weight: .semibold)).foregroundStyle(Color.brand)
+                        if i < recipe["step_images"].arr.count, !recipe["step_images"].arr[i].str.isEmpty,
+                           let img = Butler.diskImage(recipe["step_images"].arr[i].str) {
+                            // 视频整理来的菜谱：这一步在视频里是什么样子
+                            Image(uiImage: img).resizable().scaledToFill().frame(height: 210).frame(maxWidth: .infinity).clipped()
+                                .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                        }
                         Text(s).font(.system(size: 25, weight: .medium)).foregroundStyle(Color.ink).lineSpacing(6)
                         if let sec = CookingView.seconds(in: s) {
                             Button {
