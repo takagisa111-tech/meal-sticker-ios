@@ -23,7 +23,9 @@ EXTRACT = """你是菜谱整理师，要把下面的材料整理成一份新手�
 {material}
 
 规则：
-- 只写材料里真有的内容，不要编菜。原材料没说清的数量不要编具体数字：amount 保留原话（如「适量」「一点」），grams 填你按常识估的克数，并把 vague 设为 true。
+- 只写材料里真有的菜和步骤，不要编菜。
+- 用料一律给出具体数量。原材料没写数量、或只写了「适量」「少许」「一点」的：按这道菜 servings 人份的常见做法估一个，amount 写成「约 X」
+  （如「约 4 只（600 克）」「约 1 汤勺（10 克）」），并把 estimated 设为 true。不要输出「适量」。
 - 原材料说清楚了的（如「两勺生抽」「500 克五花肉」）amount 写清楚，并换算 grams（1 汤勺油≈10 克，1 勺生抽≈10 克，1 小勺盐≈5 克，1 个鸡蛋≈55 克）。
 - 步骤按顺序、一步一个动作，写出火候（大火/中火/小火）和时间；原材料没说时间、只说「炖烂」「炒熟」的，照原话写，并把这一步 vague 设为 true。
 - 每样用料估一个热量 kcal（按 grams）。
@@ -33,7 +35,8 @@ EXTRACT = """你是菜谱整理师，要把下面的材料整理成一份新手�
 
 只输出 JSON：
 {{"title": "菜名", "servings": 2, "cuisine": "菜系", "tags": ["家常", "下饭"],
- "ingredients": [{{"name": "五花肉", "amount": "500 克", "grams": 500, "kcal": 1700, "vague": false}}],
+ "ingredients": [{{"name": "五花肉", "amount": "500 克", "grams": 500, "kcal": 1700, "estimated": false}},
+                 {{"name": "生抽", "amount": "约 2 汤勺（20 克）", "grams": 20, "kcal": 10, "estimated": true}}],
  "steps": [{{"text": "冷水下锅焯水，水开后煮 3 分钟捞出", "minutes": 5, "frame": null, "vague": false}}],
  "tips": ["一句关键诀窍"], "cover": null}}"""
 
@@ -44,7 +47,7 @@ UPDATE = """这是一份正在整理的菜谱（JSON）：
 「{answer}」
 
 按用户的话修改菜谱：把对应的用料数量（amount、grams、kcal）、步骤的时间和火候改具体；用户说的新步骤或新用料按顺序加进去；
-用户说的是口语就换成清楚的写法（「一小勺」→「1 小勺（约 5 克）」）。改清楚了的把 vague 设为 false。没提到的地方原样保留。
+用户说的是口语就换成清楚的写法（「一小勺」→「1 小勺（5 克）」）。用户确认过的量去掉「约」字并把 estimated 设为 false。没提到的地方原样保留。
 只输出修改后的完整 JSON（结构和原来一样）。"""
 
 HEALTHIFY = """这道菜：
@@ -99,6 +102,7 @@ def normalize(doc: dict, frames: list[str] | None = None) -> dict:
         x = {"name": str(i["name"]).strip()[:16], "amount": str(i.get("amount") or "").strip()[:24],
              "grams": round(_num(i.get("grams"))), "kcal": round(_num(i.get("kcal")))}
         x["vague"] = _vague_amount(x)
+        x["estimated"] = not x["vague"] and (bool(i.get("estimated")) or bool(re.match(r"\s*(约|大约|大概|≈|~)", x["amount"])))
         ings.append(x)
     steps = []
     for s in doc.get("steps") or []:
@@ -113,13 +117,14 @@ def normalize(doc: dict, frames: list[str] | None = None) -> dict:
         steps.append(x)
     serv = max(1, min(12, int(_num(doc.get("servings")) or 2)))
     total = sum(i["kcal"] for i in ings)
-    out = {**{k: doc.get(k) for k in ("id", "source", "author", "healthy", "resolved", "version")},
+    out = {**{k: doc.get(k) for k in ("id", "source", "author", "healthy", "resolved", "version", "origin")},
            "title": str(doc.get("title") or "未命名的菜")[:20], "servings": serv, "cuisine": str(doc.get("cuisine") or "")[:8],
            "tags": [str(t)[:6] for t in (doc.get("tags") or [])][:5], "ingredients": ings, "steps": steps,
            "tips": [str(t)[:60] for t in (doc.get("tips") or [])][:4], "kcal_total": total, "kcal_per_serving": round(total / serv),
            "minutes": round(sum(s["minutes"] or 0 for s in steps)) or None}
     cover = doc.get("cover")
-    out["cover"] = cover if cover in frames else next((s["frame"] for s in reversed(steps) if s["frame"]), frames[-1] if frames else None)
+    fallback = (frames[0] if doc.get("source") == "photo" else frames[-1]) if frames else None   # 图文笔记第一张通常是成品图
+    out["cover"] = cover if cover in frames else next((s["frame"] for s in reversed(steps) if s["frame"]), fallback)
     out["vague"] = _questions(out)
     return out
 
@@ -138,18 +143,27 @@ def _key(d: dict, q: dict) -> str:
 
 
 def _questions(d: dict) -> list[dict]:
-    """说不清的地方 → 追问清单，按影响大小排序。"""
+    """说不清的地方 → 追问清单，按影响大小排序。估出来的量里，只问影响热量和成败的（油糖盐酱、主料），姜蒜胡椒这种按估计算。"""
     qs = []
+    main = max((i["kcal"] for i in d["ingredients"]), default=0)
+    for i in d["ingredients"]:
+        if i.get("estimated"):
+            i["vague"] = any(h in i["name"] for h in HEAVY) or (i["kcal"] >= 150 and i["kcal"] >= main * 0.5)
     for k, i in enumerate(d["ingredients"]):
         if i["vague"]:
             heavy = any(h in i["name"] for h in HEAVY)
             qs.append({"where": f"ing:{k}", "text": f'{i["name"]} {i["amount"] or "（没说多少）"}',
-                       "ask": f'{i["name"]}大概放多少？', "score": (3 if heavy else 1) + i["kcal"] / 200})
+                       "ask": f'{i["name"]}大概放多少？' + (f'（先按{re.sub(r"^(约|大约|大概)\s*", "", i["amount"])}算的）' if i.get("estimated") else ""),
+                       "score": (3 if heavy else 1) + i["kcal"] / 200})
     for k, s in enumerate(d["steps"]):
         if s["vague"]:
             qs.append({"where": f"step:{k}", "text": s["text"][:30], "ask": f'第 {k + 1} 步大概要多久、做到什么样子？', "score": 1.5})
     qs.sort(key=lambda q: -q["score"])
-    return [{k: v for k, v in q.items() if k != "score"} for q in qs]
+    keep = {q["where"] for q in qs[:4]}            # 一份菜谱最多追问 4 处，其余按估计量
+    for q in qs[4:]:
+        kind, _, k = q["where"].partition(":")
+        (d["ingredients"] if kind == "ing" else d["steps"])[int(k)]["vague"] = False
+    return [{k: v for k, v in q.items() if k != "score"} for q in qs if q["where"] in keep]
 
 
 def _material(tb, source: str, text: str, image_ids: list[str]) -> tuple[str, str, list, list[str]]:
@@ -168,8 +182,8 @@ def _material(tb, source: str, text: str, image_ids: list[str]) -> tuple[str, st
         ids = [i for i in (image_ids or list(tb.ctx.images)) if i in tb.ctx.images][:6]
         note = text or (tb.history_user[-1] if tb.history_user else "")
         return "菜谱照片：手写 / 印刷的菜谱，或小红书等图文笔记的图片（成品图、步骤图、写着配方的图）", \
-            "先读出图片里的文字，再结合文案整理；成品图里看不出的用料以文案为准。" + (f"\n文案 / 用户补充：{note[:1500]}" if note else ""), \
-            [tb.ctx.images[i] for i in ids], []
+            "先读出图片里的文字，再结合文案整理；成品图里看不出的用料以文案为准。\n【图片】按顺序：" + "、".join(ids) + \
+            (f"\n文案 / 用户补充：{note[:1500]}" if note else ""), [tb.ctx.images[i] for i in ids], ids
     # 口述：整段采访对话（管家的问题 + 长辈的回答，「一个小时左右吧」要结合问题才知道说的是什么）
     talk = []
     for role, t in tb.dialogue[-40:]:
@@ -198,7 +212,8 @@ def extract(tb, source: str = "video", text: str = "", author: str = "", image_i
     desc, material, images, frames = _material(tb, source, text, image_ids or [])
     tb.emit({"type": "note", "text": {"video": f"读了配音、字幕和 {len(frames)} 张关键帧", "photo": "读图片里的菜谱",
                                       "voice": "整理刚才说的做法"}[source]})
-    frame_rule = "每步配一张最能看出这一步该做成什么样的关键帧，frame 填关键帧 id；cover 填成品最好看的那张" if frames else "frame 和 cover 都填 null"
+    frame_rule = ("每步配一张最能看出这一步该做成什么样的关键帧 / 图片，frame 填它的 id（没有合适的填 null）；cover 填成品最好看的那张的 id"
+                  if frames else "frame 和 cover 都填 null")
     raw = chat_json(EXTRACT.format(source_desc=desc, material=material, frame_rule=frame_rule), images, stats=tb.stats,
                     json_mode=True, temperature=0.2, max_tokens=3000)
     from .tools import _id
@@ -211,7 +226,8 @@ def extract(tb, source: str = "video", text: str = "", author: str = "", image_i
         if STOP.search(tb.dialogue[-1][1] if tb.dialogue else ""):
             doc["vague"] = []
     else:
-        doc = normalize({**raw, "id": _id("K"), "source": source, "author": author[:8], "version": 1, "resolved": []}, frames)
+        doc = normalize({**raw, "id": _id("K"), "source": source, "author": author[:8], "version": 1, "resolved": [],
+                         "origin": _origin(tb)}, frames)
     tb.docs[doc["id"]] = doc
     if doc["id"] not in tb.new_docs:
         tb.new_docs.append(doc["id"])
@@ -232,7 +248,7 @@ def update(tb, doc_id: str, answer: str) -> dict:
     for s in raw.get("steps") or []:
         if isinstance(s, dict) and not s.get("frame"):
             s["frame"] = old_frames.get(str(s.get("text", ""))[:12])
-    new = normalize({**raw, **{k: doc.get(k) for k in ("id", "source", "author", "cover")}, "version": (doc.get("version") or 1) + 1,
+    new = normalize({**raw, **{k: doc.get(k) for k in ("id", "source", "author", "cover", "origin")}, "version": (doc.get("version") or 1) + 1,
                      "healthy": None, "resolved": doc.get("resolved") or []}, frames)
     if STOP.search(answer):          # 「其他都清楚了」「别问了」：剩下的按常识估的量就算数
         new["vague"] = []
@@ -277,6 +293,18 @@ def _summary(doc: dict) -> dict:
             "ingredients": [f'{i["name"]} {i["amount"]}' for i in doc["ingredients"]], "steps": len(doc["steps"]),
             "still_vague": doc["vague"][:6], "resolved_now": doc.get("resolved", [])[-3:],
             "note": "卡片已经展示给用户（含步骤配图）。still_vague 不为空就挑第一个问（一次只问一个，给 2–4 个选项）；为空就告诉用户整理好了，可以保存到菜谱本。"}
+
+
+def _origin(tb) -> str:
+    """菜谱从哪来：「小红书 @作者」「抖音」「B站」，卡片上显示。"""
+    v = tb.ctx.video or {}
+    if v.get("source"):
+        return str(v["source"])[:24]
+    last = tb.history_user[-1] if tb.history_user else ""
+    for k in ("小红书", "抖音", "B站"):
+        if k in last:
+            return k + "笔记" if k == "小红书" and "笔记" in last else k
+    return ""
 
 
 def from_book(tb, rid: str) -> dict | None:

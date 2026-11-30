@@ -597,6 +597,8 @@ private struct RecipeCover: View {
     @EnvironmentObject var butler: Butler
     let card: JSONValue
     private var badge: String {
+        let origin = card["origin"].str
+        if !origin.isEmpty { return (card["source"].str == "video" ? "🎬 " : "📕 ") + origin }
         switch card["source"].str {
         case "voice": return "👵 " + (card["author"].str.isEmpty ? "家传" : card["author"].str) + "的菜谱"
         case "photo": return "📝 手写菜谱整理"
