@@ -135,6 +135,25 @@ def _https(u):
     return ("https://" + u[7:]) if isinstance(u, str) and u.startswith("http://") else u
 
 
+def _find_note(o, d: int = 0):
+    """电脑版在 note.noteDetailMap[id].note，手机版在 noteData.data.noteData：找一个同时有标题和视频 / 图片的字典。"""
+    if d > 10:
+        return None
+    if isinstance(o, dict):
+        if "desc" in o and ("video" in o or "imageList" in o) and ("title" in o or "type" in o):
+            return o
+        for v in o.values():
+            r = _find_note(v, d + 1)
+            if r:
+                return r
+    elif isinstance(o, list):
+        for v in o[:20]:
+            r = _find_note(v, d + 1)
+            if r:
+                return r
+    return None
+
+
 def _xhs(client: httpx.Client, url: str) -> dict:
     state, tried = {}, []
     for ua in (DESKTOP_UA, UA):   # 电脑版页面带完整的笔记数据，手机版有时只给登录页
@@ -142,14 +161,11 @@ def _xhs(client: httpx.Client, url: str) -> dict:
         html = r.text
         state = _json_after(html, "window.__INITIAL_STATE__")
         tried.append({"final": str(r.url)[:160], "len": len(html), "state": bool(state)})
-        if _walk(state, "noteDetailMap"):
+        if _find_note(state):
             break
     DEBUG["xhs"] = tried
-    note = _walk(state, "noteDetailMap")
-    if isinstance(note, dict) and note:
-        note = next((v.get("note") for v in note.values() if isinstance(v, dict) and v.get("note")), None) or {}
-    else:
-        note = _walk(state, "note") or {}
+    note = _find_note(state) or {}
+    DEBUG["xhs_keys"] = list(state.keys())[:20] if isinstance(state, dict) else []
     if not note or not isinstance(note, dict):
         raise LinkError("小红书没有返回笔记内容（可能需要登录，或者链接不完整：请用 App 里「分享 → 复制链接」的整段）")
     stream = _walk(note.get("video") or {}, "h264") or _walk(note.get("video") or {}, "h265") or []
