@@ -433,13 +433,37 @@ final class WebVideoGrabber: NSObject, WKNavigationDelegate {
 
     private static let js = #"""
     (() => {
+      const https = u => (u || '').replace(/^\/\//, 'https://').replace(/^http:\/\//, 'https://');
+      const find = (o, k, d = 0) => { if (!o || typeof o !== 'object' || d > 12) return null; if (k in o) return o[k];
+        for (const v of Object.values(o)) { const r = find(v, k, d + 1); if (r) return r; } return null; };
+      let video = '', title = '', desc = '', author = '', imgs = [];
+      try {   // 小红书：页面里的笔记数据
+        const m = window.__INITIAL_STATE__ && window.__INITIAL_STATE__.note && window.__INITIAL_STATE__.note.noteDetailMap;
+        const n = m && Object.values(m).map(x => x && x.note).find(x => x && x.title !== undefined);
+        if (n) {
+          const s = (n.video && n.video.media && n.video.media.stream) || {};
+          const h = (s.h264 || [])[0] || (s.h265 || [])[0];
+          video = h ? (h.masterUrl || (h.backupUrls || [])[0] || '') : '';
+          title = n.title || ''; desc = n.desc || ''; author = (n.user || {}).nickname || '';
+          imgs = (n.imageList || []).map(i => i.urlDefault || i.url).filter(Boolean);
+        }
+      } catch (e) {}
+      try {   // 抖音：分享页里的视频数据
+        const it = (find(window._ROUTER_DATA, 'item_list') || [])[0];
+        if (it && !video) {
+          video = ((((it.video || {}).play_addr || {}).url_list) || [])[0] || '';
+          desc = it.desc || desc; author = (it.author || {}).nickname || author;
+        }
+      } catch (e) {}
       const vids = [...document.querySelectorAll('video')].map(v => v.currentSrc || v.src || (v.querySelector('source')||{}).src || '')
         .filter(s => s.startsWith('http'));
-      vids.forEach(() => { try { document.querySelector('video').muted = true; document.querySelector('video').play(); } catch(e) {} });
+      if (!video && vids.length) video = vids[0];
+      const v0 = document.querySelector('video'); if (v0) { try { v0.muted = true; v0.play(); } catch (e) {} }
       const meta = n => (document.querySelector(`meta[property="${n}"],meta[name="${n}"]`) || {}).content || '';
-      const imgs = [...document.querySelectorAll('img')].filter(i => i.naturalWidth >= 400).map(i => i.currentSrc || i.src).filter(s => s.startsWith('http'));
-      return JSON.stringify({video: vids[0] || '', title: meta('og:title') || document.title || '', desc: meta('description') || meta('og:description') || '',
-        cover: meta('og:image') || '', images: imgs.slice(0, 9), host: location.host, body: (document.body ? document.body.innerText : '').slice(0, 1200)});
+      if (!imgs.length) imgs = [...document.querySelectorAll('img')].filter(i => i.naturalWidth >= 400).map(i => i.currentSrc || i.src).filter(s => s.startsWith('http'));
+      return JSON.stringify({video: https(video), title: title || meta('og:title') || document.title || '', desc: desc || meta('description') || meta('og:description') || '',
+        author, cover: https(imgs[0] || meta('og:image') || ''), images: imgs.slice(0, 9).map(https), host: location.host,
+        body: (document.body ? document.body.innerText : '').slice(0, 1200)});
     })()
     """#
 
@@ -470,7 +494,7 @@ final class WebVideoGrabber: NSObject, WKNavigationDelegate {
         if desc.count < 8 { desc = o["body"]?.str ?? desc }
         let title = (o["title"]?.str ?? "").replacingOccurrences(of: " - 抖音", with: "").replacingOccurrences(of: " - 小红书", with: "")
         c.resume(returning: .object([
-            "platform": .string(platform), "title": .string(title), "text": .string(String(desc.prefix(1500))), "author": .string(""),
+            "platform": .string(platform), "title": .string(title), "text": .string(String(desc.prefix(1500))), "author": .string(o["author"]?.str ?? ""),
             "video": .string(video), "images": .array(images.map { .string($0) }), "cover": .string(o["cover"]?.str ?? ""),
             "headers": .object(["User-Agent": .string(web.customUserAgent ?? ""), "Referer": .string((web.url ?? page).absoluteString)]),
         ]))

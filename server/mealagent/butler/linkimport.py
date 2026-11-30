@@ -127,13 +127,27 @@ def _douyin(client: httpx.Client, url: str) -> dict:
             "duration": round((v.get("duration") or 0) / 1000), "headers": {"User-Agent": UA, "Referer": "https://www.douyin.com/"}}
 
 
+DESKTOP_UA = ("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) "
+              "Chrome/130.0.0.0 Safari/537.36")
+
+
+def _https(u):
+    return ("https://" + u[7:]) if isinstance(u, str) and u.startswith("http://") else u
+
+
 def _xhs(client: httpx.Client, url: str) -> dict:
-    r = _get(client, url)
-    html = r.text
-    state = _json_after(html, "window.__INITIAL_STATE__")
+    state, tried = {}, []
+    for ua in (DESKTOP_UA, UA):   # 电脑版页面带完整的笔记数据，手机版有时只给登录页
+        r = _get(client, url, headers={"User-Agent": ua, "Referer": "https://www.xiaohongshu.com/"})
+        html = r.text
+        state = _json_after(html, "window.__INITIAL_STATE__")
+        tried.append({"final": str(r.url)[:160], "len": len(html), "state": bool(state)})
+        if _walk(state, "noteDetailMap"):
+            break
+    DEBUG["xhs"] = tried
     note = _walk(state, "noteDetailMap")
     if isinstance(note, dict) and note:
-        note = next(iter(note.values())).get("note") or {}
+        note = next((v.get("note") for v in note.values() if isinstance(v, dict) and v.get("note")), None) or {}
     else:
         note = _walk(state, "note") or {}
     if not note or not isinstance(note, dict):
@@ -141,16 +155,17 @@ def _xhs(client: httpx.Client, url: str) -> dict:
     stream = _walk(note.get("video") or {}, "h264") or _walk(note.get("video") or {}, "h265") or []
     video = None
     if isinstance(stream, list) and stream:
-        video = stream[0].get("masterUrl") or (stream[0].get("backupUrls") or [None])[0]
+        video = _https(stream[0].get("masterUrl") or (stream[0].get("backupUrls") or [None])[0])
     images = []
     for im in note.get("imageList") or []:
         u = im.get("urlDefault") or im.get("url") or ((im.get("infoList") or [{}])[-1]).get("url")
         if u:
-            images.append(u if u.startswith("http") else "https:" + u)
+            images.append(_https(u if u.startswith("http") else "https:" + u))
     tags = " ".join("#" + t.get("name", "") for t in note.get("tagList") or [] if isinstance(t, dict))
     return {"platform": "小红书", "title": note.get("title") or "", "text": ((note.get("desc") or "") + " " + tags).strip(),
             "author": (note.get("user") or {}).get("nickname") or (note.get("user") or {}).get("nickName", ""),
-            "video": video, "images": [] if video else images[:9], "cover": images[0] if images else None, "duration": 0,
+            "video": video, "images": [] if video else images[:9], "cover": images[0] if images else None,
+            "duration": round((_walk(note.get("video") or {}, "duration") or 0) / 1000) if isinstance(_walk(note.get("video") or {}, "duration"), (int, float)) else 0,
             "headers": {"User-Agent": UA, "Referer": "https://www.xiaohongshu.com/"}}
 
 
