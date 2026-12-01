@@ -79,7 +79,7 @@ const CASES = [
   { id: "sql_takeout", cat: "数据分析", turns: ["最近两周我点了几次外卖？"], tools: ["query_records"],
     checks: [["外卖次数正确", r => saysCount(r.text, TRUTH.takeout)]] },
   { id: "sql_maxday", cat: "数据分析", turns: ["最近两周哪天吃得最多？那天吃了什么？"], tools: ["query_records"],
-    checks: [["找出 11 月 25 日", r => /11[-/月.]\s*25|11-25/.test(r.text)], ["说出火锅", r => /火锅/.test(r.text)]] },
+    checks: [["找出 11 月 25 日", r => /11\s*[-/月.]\s*25/.test(r.text)], ["说出火锅", r => /火锅/.test(r.text)]] },
   { id: "sql_fried", cat: "数据分析", turns: ["最近 7 天我吃了几次油炸的东西？"], tools: ["query_records", "nutrition_gaps"],
     checks: [["次数正确", r => saysCount(r.text, TRUTH.fried)]] },
   { id: "gaps", cat: "数据分析", turns: ["我最近饮食缺什么？"], tools: ["nutrition_gaps"],
