@@ -879,7 +879,7 @@ struct InterviewView: View {
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) { Button(started ? "结束" : "取消") { tts.stopSpeaking(at: .immediate); dismiss() } }
                     ToolbarItem(placement: .principal) {
-                        Text(started ? "\(who)的\(dish)" : "录家传菜谱").font(.system(size: 16, weight: .semibold))
+                        Text(started ? "\(who)的\(dish.trimmingCharacters(in: .whitespaces).isEmpty ? "拿手菜" : dish)" : "录家传菜谱").font(.system(size: 16, weight: .semibold))
                     }
                 }
         }
