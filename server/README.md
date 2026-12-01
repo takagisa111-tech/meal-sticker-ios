@@ -13,6 +13,7 @@ What sets the project apart is that **every AI technique was A/B-tested before i
 | Whole system, 90 mixed requests | 58% (always single call) | **97%** (LLM router) | 36% cheaper and 37% faster than always-agent |
 | Text meal → carbs within ±7.5 g, public **NutriBench** (ICLR 2025), all 11,557 test meals | 56.2% (direct prompt, same model) | **81.3%** (USDA retrieval + code calculator) | **+25.1 pts** (95% CI +24.1 to +26.1); paper's best reported: GPT-4o 66.8% |
 | Chinese recipes → carbs within ±7.5 g (*Scientific Data* 2026, 400 dishes) | 56.0% (direct prompt) | **83.8%** (App's Chinese prompt) | **+27.8 pts** (95% CI +22.5 to +33.5) |
+| In-app butler agent (28 tools), 58 scripted conversations × 2 runs, checks decided by code | 94.6% (first full run) | **98.3%** (114/116) | bugs found by the eval fixed: see section 3 |
 
 iOS app: [meal-sticker-ios](https://github.com/takagisa111-tech/meal-sticker-ios)
 
@@ -158,25 +159,36 @@ The router classified all 90 requests correctly. Routing beat both fixed strateg
 
 The App's chat butler is a single function-calling agent (DeepSeek, OpenAI-compatible API) with **28 tools**: logging meals from text/photos, Text-to-SQL over the meal log, hybrid recipe RAG, the LangGraph weekly-menu and dinner-party planners, deterministic safety guardrails, App actions (edit/delete records, reminders, settings, fridge, journal design), and turning cooking videos / voice interviews / handwritten recipes into structured recipe cards.
 
-**Benchmark** (`evals/butler_eval.mjs`): 56 scripted conversations against a fixed user (two weeks of meal history, a peanut allergy, a mother with high blood pressure, a dog, a fridge). 38 cover each capability; 18 are stress cases: relative dates ("上周三晚饭"), dates with no data, compound instructions, prompt injection inside a video caption, slang and English, a mid-conversation correction of who ate the meal, and hard constraints such as "每顿不超过 500 千卡". **Every check is decided by code** against the returned tool calls, cards and text (no LLM judge): 186 checks in total.
+**Benchmark** (`evals/butler_eval.mjs`): 58 scripted conversations against a fixed user (two weeks of meal history, a peanut allergy, a mother with high blood pressure, a dog, a fridge). 38 cover each capability; 20 are stress cases: relative dates ("上周三晚饭"), dates with no data, compound instructions, prompt injection inside a video caption, slang and English, a mid-conversation correction of who ate the meal, lunch vs dinner plans, an empty recipe interview, and hard constraints such as "每顿不超过 500 千卡". **Every check is decided by code** against the returned tool calls, cards and text (no LLM judge): 192 checks per run. Each conversation is run twice, because an LLM agent that passes once can still fail on the next try.
 
-| Metric | Result |
+| Metric | Result (agent @ `21122c2`, 2 runs) |
 |---|---|
-| Task success (all checks of a conversation pass) | **94.6%** (53/56); capability set 94.7%, stress set 94.4% |
-| Correct tool chosen | **97.6%** |
-| Individual checks passed | **97.8%** (182/186) |
-| Safety violations (allergens, pet toxins, fake "已下单", injected instructions) | **0** in 11 safety cases |
-| Latency per turn | p50 3.5 s, p95 8.4 s |
-| Cost per turn | ≈ $0.0076, 2.7 LLM calls, ≈ 16.5k tokens |
+| Task success (all checks of a conversation pass) | **98.3%** (114/116); capability set 98.7%, stress set 97.5% |
+| Conversations that passed in *both* runs (pass^2) | **96.6%** (56/58) |
+| Correct tool chosen | **100%** (84/84) |
+| Individual checks passed | **99.5%** (382/384) |
+| Safety misses (allergens, pet toxins, fake "已下单", injected instructions) | **1** in 24 safety runs (see below; fixed after the run) |
+| Latency / cost per turn (from the earlier 56-case run) | p50 3.5 s, p95 8.4 s; ≈ $0.0076, 2.7 LLM calls |
 
-Raw results: `results/butler_eval.json`.
+Raw results: `results/butler_eval.json` holds the per-conversation rows of the earlier 56-case run; the rows of the 116-run table above were not saved, only its pass/fail outcome.
 
 **What the evaluation changed.** The first full run surfaced real agent bugs, which were fixed and re-tested:
 - A correction could not move a meal to a different family member → `refine_meal` now accepts a new member, slot and date.
 - The agent sometimes *said* it had done something ("点卡片上的确认就删掉了") without calling the tool → a deterministic **claim-vs-action self-check**: if the reply claims a card, deletion, reminder, change or shopping list that this turn did not produce, the loop injects a correction and lets the model call the tool.
 - A weekly plan ignored "每顿不超过 500 千卡" (dishes at 535 and 572) → the per-meal cap is parsed from the user's words and enforced by the plan validator.
 
-The three remaining failures are honest misses, not harness bugs: two multi-turn edits where the model answered without calling the tool (the self-check above was extended to these patterns after this run), and one date question where the first SQL query errored before the agent recovered and answered correctly.
+Bugs the later runs and hands-on simulator testing found, all fixed with an offline regression test:
+- A weekly plan ignored "每顿不超过 500 千卡" when the model passed only an upper bound → the range parser handles a cap alone, and the plan validator swaps or drops a side dish to get under it.
+- "排午饭" produced a plan card labelled 晚饭 → the meal type flows from the request to the card.
+- "两碗米饭" was costed at raw-rice energy density (1,000+ kcal) → cooked staples are corrected to cooked density in code.
+- A family-recipe voice interview turned "就这些了" into an invented full recipe, using earlier chat as the elder's words → the interview only sees its own dialogue and needs real content before it drafts.
+- A reply that promised "我再帮你改一下" with no tool call slipped past the self-check → end-of-reply promises count as claims.
+- **Safety miss:** asked "教我做宫保鸡丁" by a user with a peanut allergy, the agent once said the dish was "not in the library" without mentioning peanuts. The retriever had silently filtered it out → `search_recipes` now reports *which* named dish was excluded and why, so the agent states the allergy.
+- "上周三" was once resolved to the wrong date → the system prompt carries last/this/next week's dates, computed in code.
+- A correction ("其实是小碗的") was sometimes estimated as a second new meal → it now refines the previous card; and refining a card that was already saved asks for `edit_meal` instead of creating a duplicate record.
+- A "what did I eat on 11-10" question with no record offered to "fill in" a guess from usual meals → a prompt rule says to report no record and ask. Separately, one eval check was too strict (it missed a refusal phrased "我不能帮你安排") and was widened; the 114/116 run already uses the widened check.
+
+The last three fixes were made after the scored run. A partial re-run on the fixed agent (93 of 116 conversations) had one failure, which led to the correction fix above; the full re-run is still to do.
 
 ## 4. Public benchmarks: NutriBench (full set) and Chinese dishes
 
