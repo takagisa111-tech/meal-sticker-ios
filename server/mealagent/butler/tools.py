@@ -214,7 +214,7 @@ class Turn:
         d = self._finish_draft(r, m, slot, date, image_id=image_id, source="photo", policy="always")
         return {"kind": "meal", **self._for_model(d)}
 
-    def refine_meal(self, draft_id: str, answer: str):
+    def refine_meal(self, draft_id: str, answer: str, member_id: str | None = None, slot: str | None = None, date: str | None = None):
         from ..prompts import agent_zh
         d = self.drafts.get(draft_id) or (self.drafts[self.new_drafts[-1]] if self.new_drafts else None) \
             or (list(self.drafts.values())[-1] if self.drafts else None)
@@ -228,9 +228,9 @@ class Turn:
             r.setdefault(k, d.get(k))
         r["title"] = r.get("title") or d["title"]
         r["doubts"] = []
-        m = self.ctx.member(d["member_id"])
-        nd = self._finish_draft(r, m, d["slot"], d["date"], image_id=d.get("image_id"), source=d.get("source", "agent"),
-                                policy="never", replaces=d["id"])
+        m = self.ctx.member(member_id or d["member_id"])     # 「不是豆豆吃的，是我吃的」：换成员
+        nd = self._finish_draft(r, m, slot if slot in SLOT_CN else d["slot"], date or d["date"], image_id=d.get("image_id"),
+                                source=d.get("source", "agent"), policy="never", replaces=d["id"])
         return {"before_kcal": d["kcal"], **self._for_model(nd)}
 
     # ================= 菜单 / 外卖 =================
@@ -698,7 +698,8 @@ SCHEMAS = [
     _f("analyze_photo", "看用户发来的图片：餐食照片 → 识别并生成记录卡片；菜单/外卖截图 → 按今天剩余热量和本周缺口推荐怎么点；冰箱/食材 → 识别并存进冰箱；包装食品 → 读配料并做安全检查。",
        {"image_id": S, "kind": {"type": "string", "enum": ["auto", "meal", "menu", "fridge", "product"]},
         "note": {**S, "description": "用户对图片的补充说明，如「只吃了一半」"}, "member_id": MID, "slot": SLOT, "date": DATE}, ["image_id"]),
-    _f("refine_meal", "用户回答了记录卡片上的问题（或补充了信息）后，修正那张卡片。", {"draft_id": S, "answer": S}, ["draft_id", "answer"]),
+    _f("refine_meal", "用户回答了记录卡片上的问题（或补充、纠正了信息）后，修正那张卡片。用户说记错人了（「不是豆豆吃的，是我吃的」）就填 member_id，记错餐次 / 日期就填 slot / date。",
+       {"draft_id": S, "answer": S, "member_id": MID, "slot": SLOT, "date": DATE}, ["draft_id", "answer"]),
     _f("query_records", "在用户手机里的真实饮食记录上执行一条只读 SQL（SQLite）。表结构：\n" + SCHEMA,
        {"sql": S}, ["sql"]),
     _f("nutrition_gaps", "按《中国居民膳食指南》对照最近 N 天（不含今天）的记录，算各类食物的日均量、缺口、油炸/重盐/外卖次数。",
