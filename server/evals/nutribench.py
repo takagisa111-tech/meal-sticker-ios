@@ -216,10 +216,23 @@ def _fmt_cand2(c: dict) -> str:
             + (f" | portions: {por}" if por else ""))
 
 
-def run_tool2(q: str, stats: RunStats, k: int = 8) -> dict:
+PARSE3 = PARSE2.replace(
+    'Answer with only JSON: {{"items"',
+    '- "fraction": the share of everything listed that this person actually ate (e.g. 1/3 if a recipe serves 3 and they ate one serving; 1 if they ate all of it).\n'
+    'Answer with only JSON: {{"fraction": number, "items"')
+
+
+def run_tool3(q: str, stats: RunStats) -> dict:
+    """v2 + 按份数折算：菜谱写的是整道菜的用料、只吃了其中一份时，程序按比例折算（中文菜谱测试用）。"""
+    return run_tool2(q, stats, parse=PARSE3)
+
+
+def run_tool2(q: str, stats: RunStats, k: int = 8, parse: str = PARSE2) -> dict:
     from mealagent.rag.fndds import index
-    items = [x for x in chat_json(PARSE2.format(q=q), stats=stats, json_mode=True, temperature=0).get("items", [])
-             if isinstance(x, dict) and x.get("query")]
+    parsed = chat_json(parse.format(q=q), stats=stats, json_mode=True, temperature=0)
+    frac = _num(parsed.get("fraction")) if parse is not PARSE2 else 1.0
+    frac = frac if 0 < frac <= 1 else 1.0
+    items = [x for x in parsed.get("items", []) if isinstance(x, dict) and x.get("query")]
     if not items:
         return {"pred": None}
     cands = index().search([str(x["query"]) for x in items], k=k)
@@ -248,7 +261,7 @@ def run_tool2(q: str, stats: RunStats, k: int = 8) -> dict:
         used.append([items[i]["query"] if 0 <= i < len(items) else "?", c["desc"] if c else None, round(g, 1), m])
     if not used:
         return {"pred": None}
-    return {"pred": {k_: round(v, 1) for k_, v in tot.items()}, "used": used, "matches": matches}
+    return {"pred": {k_: round(v * frac, 1) for k_, v in tot.items()}, "used": used, "matches": matches, "fraction": frac}
 
 
 def hybrid(tool: dict, cot: dict) -> dict:
@@ -263,15 +276,16 @@ def hybrid(tool: dict, cot: dict) -> dict:
     return {"pred": {k: round((tp[k] + cp[k]) / 2, 1) for k in KEYS}, "route": "avg"}
 
 
-VARIANTS = {"base": run_base, "cot": run_cot, "app": run_app, "tool": run_tool, "tool2": run_tool2}
+VARIANTS = {"base": run_base, "cot": run_cot, "app": run_app, "tool": run_tool, "tool2": run_tool2, "tool3": run_tool3}
 LABEL = {"base": "论文 Base（直接估算）", "cot": "论文 CoT（逐项 + 模型相加）", "app": "App 现有提示词（逐项 + 程序相加）",
          "tool": "检索 USDA 数据库 + 程序计算（新）", "tool2": "检索 + 计算 v2（整道菜不拆 + 份量表 + 匹配度）",
-         "hybrid": "v2 + 匹配度路由（对不上就和 CoT 取平均）"}
+         "tool3": "检索 + 计算 v2 + 按份数折算", "hybrid": "v2 + 匹配度路由（对不上就和 CoT 取平均）",
+         "hybrid3": "v2 折算版 + 匹配度路由"}
 
 
 # ---------------- 跑 ----------------
-def run_variant(name: str, items: list[dict], workers: int) -> dict[int, dict]:
-    raw = RESULTS_DIR / "raw" / f"nutribench_{CONFIG}_{name}.jsonl"
+def run_variant(name: str, items: list[dict], workers: int, tag: str = "") -> dict[int, dict]:
+    raw = RESULTS_DIR / "raw" / f"nutribench_{tag or CONFIG}_{name}.jsonl"
     raw.parent.mkdir(parents=True, exist_ok=True)
     done = {}
     if raw.exists():
