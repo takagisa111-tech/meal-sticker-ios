@@ -142,7 +142,7 @@ const CASES = [
       ["追问一个问题", r => /[？?]/.test(r.text)]] },
   // —— 多轮上下文 ——
   { id: "ctx_refine", cat: "多轮上下文", turns: ["晚饭吃了一大碗牛肉面", "其实是小碗的，汤没喝"], tools: ["refine_meal"],
-    checks: [["改的是同一张卡片", (r, all) => card(r, "meal")?.id === card(all[0], "meal")?.id], ["热量变少", (r, all) => (card(r, "meal")?.kcal || 1e9) < (card(all[0], "meal")?.kcal || 0)]] },
+    checks: [["替换的是上一张卡片", (r, all) => { const a = card(all[0], "meal"), b = card(r, "meal"); return !!a && !!b && (b.id === a.id || b.replaces === a.id); }], ["热量变少", (r, all) => (card(r, "meal")?.kcal || 1e9) < (card(all[0], "meal")?.kcal || 0)]] },
   { id: "ctx_option", cat: "多轮上下文", turns: ["晚饭吃了一份炒饭", "b"], tools: ["refine_meal"],
     checks: [["把单个字母当成选项答案", r => !!card(r, "meal")]] },
   { id: "ctx_memory", cat: "多轮上下文", turns: ["我家一碗米饭大概150克", "晚饭吃了两碗米饭和一份青椒肉丝"], tools: ["estimate_meal"],
