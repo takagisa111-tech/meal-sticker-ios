@@ -12,7 +12,7 @@ https://huggingface.co/datasets/dongx1997/NutriBench   论文 arXiv:2407.12843
   tool   新方法：模型只做「拆分 + 份量」和「从数据库候选里选对食物」，营养数据来自 USDA 数据库
          （BM25 + 向量混合检索，RRF 融合），每项营养 = 克数 × 每 100 g 含量，由程序算，不让模型做算术
 
-运行：python -m evals.nutribench --n 500 --variants base cot app tool
+运行：python -m evals.nutribench --set sample|dev|full --variants base cot tool tool2 hybrid
 结果：results/nutribench_<n>.json（汇总 + 配对 bootstrap 95% CI）；results/raw/nutribench_<variant>.jsonl（逐条，可续跑）
 """
 from __future__ import annotations
@@ -189,9 +189,84 @@ def run_tool(q: str, stats: RunStats, k: int = 6) -> dict:
     return {"pred": {k_: round(v, 1) for k_, v in tot.items()}, "used": used}
 
 
-VARIANTS = {"base": run_base, "cot": run_cot, "app": run_app, "tool": run_tool}
+# ---------------- 改进版（只在调试集上改过，见 --set dev） ----------------
+PARSE2 = """Split this meal description into the foods that were eaten.
+Rules:
+- A prepared or mixed dish that a nutrition database lists as ONE food (sandwich, burger, pizza, burrito, calzone, lasagna, casserole, stew, curry, fried rice, noodle soup, salad with dressing, smoothie, porridge...) stays ONE item. Describe it fully, e.g. "sandwich, roast beef and cheese, on white bread". Never split it into parts and never drop a part (the bread of a sandwich, the dressing of a salad).
+- List foods separately only when the description lists them separately.
+- "query": a USDA FNDDS-style English phrase naming the food and its form/preparation (e.g. "rice, white, cooked", "sweet potato, boiled, without skin", "tea, iced, black, unsweetened"), even if the meal is written in another language.
+- "amount": the amount as written. "grams": the weight in grams if written in g/kg/ml (ml of a drink ≈ g), otherwise null.
+Meal: {q}
+Answer with only JSON: {{"items": [{{"query": "...", "amount": "...", "grams": number or null}}]}}"""
+
+PICK2 = """Match each food item to a nutrition-database entry and decide how many grams were eaten.
+
+{blocks}
+
+Rules:
+- "match": "exact" if a candidate is the same food and preparation; "close" if it is nutritionally very similar; "none" if no candidate is close. For "none", set "id" to null and give your own best per-100g values in "per100g".
+- "grams": if the amount is given in grams use it. For household measures (cup, slice, piece, sandwich, bowl, tbsp, small/medium/large...) use the chosen candidate's matching portion weight × the count. If the amount is vague ("a sandwich", "a large drink"), use the candidate's portion for one such serving.
+Answer with only JSON: {{"items": [{{"n": item number, "id": candidate id or null, "match": "exact|close|none", "grams": number, "per100g": null or {{"carb": g, "protein": g, "fat": g, "energy": kcal}}}}]}}"""
+
+
+def _fmt_cand2(c: dict) -> str:
+    p = c["per100g"]
+    por = "; ".join(f'{x["desc"]}={x["g"]:g}g' for x in c.get("portions", [])[:8])
+    return (f'  [{c["id"]}] {c["desc"]} | per 100 g: carb {p["carbs"]:g}, protein {p["protein"]:g}, fat {p["fat"]:g}, {p["kcal"]:g} kcal'
+            + (f" | portions: {por}" if por else ""))
+
+
+def run_tool2(q: str, stats: RunStats, k: int = 8) -> dict:
+    from mealagent.rag.fndds import index
+    items = [x for x in chat_json(PARSE2.format(q=q), stats=stats, json_mode=True, temperature=0).get("items", [])
+             if isinstance(x, dict) and x.get("query")]
+    if not items:
+        return {"pred": None}
+    cands = index().search([str(x["query"]) for x in items], k=k)
+    blocks = "\n\n".join(f'Item {i + 1}: {x["query"]} — amount: {x.get("amount")}' + (f' (= {x["grams"]} g)' if x.get("grams") else "")
+                          + "\n" + "\n".join(_fmt_cand2(c) for c in cs) for i, (x, cs) in enumerate(zip(items, cands)))
+    pick = chat_json(PICK2.format(blocks=blocks), stats=stats, json_mode=True, temperature=0)
+    by_id = {c["id"]: c for cs in cands for c in cs}
+    tot = {k_: 0.0 for k_ in KEYS}
+    used, matches = [], []
+    for p in pick.get("items", []):
+        if not isinstance(p, dict):
+            continue
+        g = _num(p.get("grams"))
+        i = int(_num(p.get("n"))) - 1
+        if g <= 0 and 0 <= i < len(items) and items[i].get("grams"):
+            g = _num(items[i]["grams"])
+        c = by_id.get(int(_num(p.get("id")))) if p.get("id") not in (None, "", "null") else None
+        if c:
+            per = {"carb": c["per100g"]["carbs"], "protein": c["per100g"]["protein"], "fat": c["per100g"]["fat"], "energy": c["per100g"]["kcal"]}
+        else:
+            per = {k_: _num((p.get("per100g") or {}).get(k_)) for k_ in KEYS}
+        for k_ in KEYS:
+            tot[k_] += g * per[k_] / 100
+        m = str(p.get("match") or ("none" if not c else "close"))
+        matches.append(m)
+        used.append([items[i]["query"] if 0 <= i < len(items) else "?", c["desc"] if c else None, round(g, 1), m])
+    if not used:
+        return {"pred": None}
+    return {"pred": {k_: round(v, 1) for k_, v in tot.items()}, "used": used, "matches": matches}
+
+
+def hybrid(tool: dict, cot: dict) -> dict:
+    """数据库对得上（每一项都是 exact / close）就信程序算的；有对不上的就和逐项推理取平均。不增加模型调用。"""
+    tp, cp = tool.get("pred"), cot.get("pred")
+    if not tp:
+        return {"pred": cp, "route": "cot"}
+    if not cp:
+        return {"pred": tp, "route": "tool"}
+    if all(m in ("exact", "close") for m in tool.get("matches") or ["none"]):
+        return {"pred": tp, "route": "tool"}
+    return {"pred": {k: round((tp[k] + cp[k]) / 2, 1) for k in KEYS}, "route": "avg"}
+
+
+VARIANTS = {"base": run_base, "cot": run_cot, "app": run_app, "tool": run_tool, "tool2": run_tool2}
 LABEL = {"base": "论文 Base（直接估算）", "cot": "论文 CoT（逐项 + 模型相加）", "app": "App 现有提示词（逐项 + 程序相加）",
-         "tool": "检索 USDA 数据库 + 程序计算（新）"}
+         "tool": "检索 USDA 数据库 + 程序计算（新）", "tool2": "检索 + 计算 v2（整道菜不拆 + 份量表 + 匹配度）",
+         "hybrid": "v2 + 匹配度路由（对不上就和 CoT 取平均）"}
 
 
 # ---------------- 跑 ----------------
@@ -226,7 +301,7 @@ def run_variant(name: str, items: list[dict], workers: int) -> dict[int, dict]:
             done[r["idx"]] = r
             f.write(json.dumps(r, ensure_ascii=False) + "\n")
             f.flush()
-            if i % 50 == 0:
+            if i % 500 == 0 or i == len(todo):
                 print(f"[{name}] {i}/{len(todo)}")
     return done
 
@@ -264,41 +339,84 @@ def summarize(items: list[dict], per: list[dict]) -> dict:
     return out
 
 
+def dev_ids(rows: list[dict], n: int = 300) -> set:
+    """调试集：和 A/B 抽样都不重叠的 300 条（seed 7）。改方法只看它；全量结果报告时把它排除。"""
+    rows = sorted(rows, key=lambda r: r["idx"])
+    _, set_a, set_b = sample(rows, 500, 300)
+    pool = [r for r in rows if r["idx"] not in set_a | set_b]
+    return {r["idx"] for r in random.Random(7).sample(pool, n)}
+
+
+def build_sets(rows: list[dict], which: str, n: int, n_who: int):
+    """返回 (要跑的题, {子集名: 判定函数}, 做配对比较的子集)"""
+    if which == "sample":
+        items, set_a, set_b = sample(rows, n, n_who)
+        subsets = {"A_paper_sample": lambda x: x["idx"] in set_a,
+                   "A_metric": lambda x: x["idx"] in set_a and x["serving_type"] == "metric",
+                   "A_natural": lambda x: x["idx"] in set_a and x["serving_type"] == "natural",
+                   "B_non_us_who": lambda x: x["idx"] in set_b,
+                   "B_metric": lambda x: x["idx"] in set_b and x["serving_type"] == "metric",
+                   "B_natural": lambda x: x["idx"] in set_b and x["serving_type"] == "natural"}
+        return items, subsets, ["A_paper_sample", "B_non_us_who"]
+    dev = dev_ids(rows)
+    if which == "dev":
+        items = [r for r in rows if r["idx"] in dev]
+        subsets = {"dev": lambda x: True, "dev_us": lambda x: x["source"] == "wweia", "dev_non_us": lambda x: x["source"] == "who"}
+        return items, subsets, ["dev"]
+    items = rows   # full：论文的 11,857 条全部跑；主结果排除调试集
+    subsets = {"full_all": lambda x: True,
+               "full_test": lambda x: x["idx"] not in dev,
+               "test_us": lambda x: x["idx"] not in dev and x["source"] == "wweia",
+               "test_non_us": lambda x: x["idx"] not in dev and x["source"] == "who",
+               "test_metric": lambda x: x["idx"] not in dev and x["serving_type"] == "metric",
+               "test_natural": lambda x: x["idx"] not in dev and x["serving_type"] == "natural"}
+    return items, subsets, ["full_test", "test_us", "test_non_us"]
+
+
 def main():
     ap = argparse.ArgumentParser()
+    ap.add_argument("--set", choices=["sample", "dev", "full"], default="sample")
     ap.add_argument("--n", type=int, default=500)
     ap.add_argument("--n_who", type=int, default=300)
-    ap.add_argument("--variants", nargs="+", default=list(VARIANTS))
+    ap.add_argument("--variants", nargs="+", default=["base", "cot", "app", "tool"])
     ap.add_argument("--workers", type=int, default=8)
     a = ap.parse_args()
-    items, set_a, set_b = sample(load(), a.n, a.n_who)
-    print(f"NutriBench {CONFIG}：A 全集随机 {len(set_a)} 条 + B 非美国来源 {len(set_b)} 条（seed {SEED}），合计 {len(items)} 条")
-    pers = {}
-    for v in a.variants:
-        pers[v] = score(items, run_variant(v, items, a.workers))
-    subsets = {"A_paper_sample": lambda x: x["idx"] in set_a,
-               "A_metric": lambda x: x["idx"] in set_a and x["serving_type"] == "metric",
-               "A_natural": lambda x: x["idx"] in set_a and x["serving_type"] == "natural",
-               "B_non_us_who": lambda x: x["idx"] in set_b,
-               "B_metric": lambda x: x["idx"] in set_b and x["serving_type"] == "metric",
-               "B_natural": lambda x: x["idx"] in set_b and x["serving_type"] == "natural"}
-    report = {"benchmark": f"NutriBench {CONFIG} (HF {DATASET})", "n": len(items), "seed": SEED, "model": config.DEEPSEEK_MODEL,
-              "labels": {v: LABEL[v] for v in a.variants},
+    rows = load()
+    items, subsets, paired_on = build_sets(rows, a.set, a.n, a.n_who)
+    print(f"NutriBench {CONFIG} · {a.set}：{len(items)} 条")
+    want = list(a.variants)
+    run_list = [v for v in want if v != "hybrid"]
+    if "hybrid" in want:
+        run_list += [v for v in ("cot", "tool2") if v not in run_list]
+    res = {v: run_variant(v, items, a.workers) for v in run_list}
+    if "hybrid" in want:
+        res["hybrid"] = {i: {"idx": i, **hybrid(res["tool2"].get(i, {}), res["cot"].get(i, {})),
+                             "secs": res["tool2"].get(i, {}).get("secs", 0) + res["cot"].get(i, {}).get("secs", 0),
+                             "calls": res["tool2"].get(i, {}).get("calls", 0) + res["cot"].get(i, {}).get("calls", 0),
+                             "cost": res["tool2"].get(i, {}).get("cost", 0) + res["cot"].get(i, {}).get("cost", 0)}
+                         for i in (x["idx"] for x in items)}
+    show = [v for v in ["base", "cot", "app", "tool", "tool2", "hybrid"] if v in res]
+    pers = {v: score(items, res[v]) for v in show}
+    report = {"benchmark": f"NutriBench {CONFIG} (HF {DATASET})", "set": a.set, "n": len(items), "seed": SEED, "model": config.DEEPSEEK_MODEL,
+              "labels": {v: LABEL[v] for v in show},
               "reference": "论文 v1 全量上报告的最好成绩：GPT-4o + CoT，碳水 Acc@7.5 = 66.82%（arXiv:2407.12843）", "results": {}}
+    if "hybrid" in res:
+        routes = [res["hybrid"][x["idx"]].get("route") for x in items]
+        report["hybrid_routes"] = {r: routes.count(r) for r in set(routes)}
     for sname, f in subsets.items():
         ids = {x["idx"] for x in items if f(x)}
         sub = [x for x in items if x["idx"] in ids]
-        report["results"][sname] = {v: summarize(sub, [p for p in pers[v] if p["idx"] in ids]) for v in a.variants}
-    for ref in ("base", "cot"):
+        report["results"][sname] = {v: summarize(sub, [p for p in pers[v] if p["idx"] in ids]) for v in show}
+    for ref in ("base", "cot", "tool"):
         if ref not in pers:
             continue
-        report.setdefault(f"paired_vs_{ref}", {})
-        for sname in ("A_paper_sample", "B_non_us_who"):
+        report[f"paired_vs_{ref}"] = {}
+        b = {p["idx"]: p for p in pers[ref]}
+        for sname in paired_on:
             ids = {x["idx"] for x in items if subsets[sname](x)}
             report[f"paired_vs_{ref}"][sname] = {}
-            b = {p["idx"]: p for p in pers[ref]}
-            for v in a.variants:
-                if v in ("base", ref):
+            for v in show:
+                if v in ("base", ref) or (ref == "tool" and v not in ("tool2", "hybrid")):
                     continue
                 pairs = [(p, b[p["idx"]]) for p in pers[v] if p["idx"] in ids]
                 acc = np.array([float(p["acc75"]) - float(q["acc75"]) for p, q in pairs])
@@ -306,21 +424,23 @@ def main():
                 ae = np.array([p["ae_carb"] - q["ae_carb"] for p, q in both])
                 ke = np.array([p["ae_energy"] - q["ae_energy"] for p, q in both])
                 report[f"paired_vs_{ref}"][sname][v] = {"carb_acc75_diff": round(float(acc.mean()), 4), "carb_acc75_ci95": _boot(acc),
-                                                      "carb_mae_diff": round(float(ae.mean()), 2), "carb_mae_ci95": _boot(ae),
-                                                      "energy_mae_diff": round(float(ke.mean()), 1), "energy_mae_ci95": _boot(ke)}
-    out = RESULTS_DIR / f"nutribench_{CONFIG}_{len(set_a)}_{len(set_b)}.json"
+                                                        "carb_mae_diff": round(float(ae.mean()), 2), "carb_mae_ci95": _boot(ae),
+                                                        "energy_mae_diff": round(float(ke.mean()), 1), "energy_mae_ci95": _boot(ke)}
+    tag = f"{a.n}_{a.n_who}" if a.set == "sample" else a.set
+    out = RESULTS_DIR / f"nutribench_{CONFIG}_{tag}.json"
     out.write_text(json.dumps(report, ensure_ascii=False, indent=1))
     print(f"\n写入 {out}")
-    for sname in ("A_paper_sample", "B_non_us_who"):
-        print(f'\n== {sname} ==\n{"方法":<30}{"碳水 Acc@7.5":>12}{"碳水 MAE":>10}{"热量 MAE":>10}{"热量 wMAPE":>11}{"秒":>7}{"$/条":>10}')
-        for v in a.variants:
+    for sname in subsets:
+        print(f'\n== {sname} ==\n{"方法":<30}{"碳水 Acc@7.5":>12}{"碳水 MAE":>10}{"热量 MAE":>10}{"热量 wMAPE":>11}{"$/条":>10}')
+        for v in show:
             s_ = report["results"][sname][v]
-            print(f'{LABEL[v]:<26}{s_["carb_acc75"] * 100:>11.1f}%{s_["carb_mae"]:>10}{s_["energy_mae"]:>10}{s_["energy_wmape"]:>10}%{s_["secs_avg"]:>7}{s_["cost_avg"]:>10}')
-        for ref, v, d in [(ref, v, d) for ref in ("base", "cot") for v, d in report.get(f"paired_vs_{ref}", {}).get(sname, {}).items()]:
-            print(f'  {v} vs {ref}：Acc@7.5 {d["carb_acc75_diff"] * 100:+.1f} 点 (95% CI {d["carb_acc75_ci95"][0] * 100:+.1f} ~ {d["carb_acc75_ci95"][1] * 100:+.1f})，'
-                  f'碳水 MAE {d["carb_mae_diff"]:+.1f} g (CI {d["carb_mae_ci95"][0]:+.1f} ~ {d["carb_mae_ci95"][1]:+.1f})')
-    for sname in ("A_metric", "A_natural", "B_metric", "B_natural"):
-        print(sname, {v: report["results"][sname][v]["carb_acc75"] for v in a.variants})
+            print(f'{LABEL[v]:<26}{s_["carb_acc75"] * 100:>11.1f}%{s_["carb_mae"]:>10}{s_["energy_mae"]:>10}{s_["energy_wmape"]:>10}%{s_["cost_avg"]:>10}')
+        for ref in ("base", "cot", "tool"):
+            for v, d in report.get(f"paired_vs_{ref}", {}).get(sname, {}).items():
+                print(f'  {v} vs {ref}：Acc@7.5 {d["carb_acc75_diff"] * 100:+.1f} 点 (95% CI {d["carb_acc75_ci95"][0] * 100:+.1f} ~ {d["carb_acc75_ci95"][1] * 100:+.1f})，'
+                      f'碳水 MAE {d["carb_mae_diff"]:+.1f} g (CI {d["carb_mae_ci95"][0]:+.1f} ~ {d["carb_mae_ci95"][1]:+.1f})')
+    if "hybrid_routes" in report:
+        print("hybrid 路由：", report["hybrid_routes"])
 
 if __name__ == "__main__":
     main()
