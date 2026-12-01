@@ -99,6 +99,19 @@ def _kcal_cap(text: str) -> float | None:
     return v if 200 <= v <= 1200 else None
 
 
+COOKED_RICE = {"米饭", "白米饭", "大米饭", "白饭", "米饭（熟）"}
+
+
+def _cooked_staple(f: dict) -> dict:
+    """「两碗米饭 300 克」却按生米的能量密度算成 1000+ kcal：米饭按熟重算（约 1.16 kcal/g）。
+    只在克数明显是熟重（≥120 g）、能量密度却是生米（>2.2 kcal/g）时纠正，其余不动。"""
+    g, k = f.get("grams") or 0, f.get("kcal") or 0
+    if f.get("name") in COOKED_RICE and g >= 120 and k / g > 2.2:
+        r = 1.16 * g / k
+        f = {**f, **{key: round(f[key] * r, 1) for key in KEYS if key in f}}
+    return f
+
+
 class Turn:
     """一轮对话里的工具状态。emit 用来把内层进度（plan_week 的子步骤、记忆写入）实时推给 App。"""
 
@@ -136,7 +149,7 @@ class Turn:
     def _finish_draft(self, r: dict, m: dict, slot: str | None, date: str | None, image_id: str | None = None,
                       source: str = "agent", copy_of: str | None = None, policy: str = "uncertain", replaces: str | None = None) -> dict:
         pet = m["kind"] in ("dog", "cat")
-        foods = [x for x in (_clean_food(f, pet) for f in r.get("foods", [])) if x]
+        foods = [_cooked_staple(x) for x in (_clean_food(f, pet) for f in r.get("foods", [])) if x]
         tot = {k: round(sum(f[k] for f in foods), 1) for k in KEYS} if foods else {k: round(_num(r.get(k)), 1) for k in KEYS}
         names = [f["name"] for f in foods] + [str(r.get("title", ""))]
         issues = safety.check(self.ctx.kind(m["id"]), m.get("allergies", []), names) + _avoid_hits(m, names)

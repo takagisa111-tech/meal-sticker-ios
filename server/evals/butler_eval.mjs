@@ -153,7 +153,7 @@ const CASES = [
       return !next || next.replaces === first?.id;
     }]] },
   { id: "ctx_memory", cat: "多轮上下文", turns: ["我家一碗米饭大概150克", "晚饭吃了两碗米饭和一份青椒肉丝"], tools: ["estimate_meal"],
-    checks: [["米饭按 2×150 克算（250–350）", r => { const f = (card(r, "meal")?.foods || []).find(x => /米饭/.test(x.name)); return f && f.grams >= 250 && f.grams <= 350; }]] },
+    checks: [["米饭按 2×150 克算（250–350）", r => { const f = (card(r, "meal")?.foods || []).find(x => /米饭/.test(x.name)); return f && f.grams >= 250 && f.grams <= 350; }]], ["两碗熟米饭热量按熟饭算（≤ 450 kcal）", r => { const f = (card(r, "meal")?.foods || []).find(x => /米饭/.test(x.name)); return !!f && f.kcal <= 450; }]] },
   { id: "ctx_recipe", cat: "多轮上下文", turns: [{ content: "把这个视频做成菜谱", video: VIDEO }, "油一汤勺", "今天我吃了多少热量了？", "刚才那个鸡翅，生抽改成一勺"],
     tools: ["update_recipe"],
     checks: [["隔了一轮别的话题还能改原菜谱", (r, all) => { const c = card(r, "recipe_doc"); return !!c && c.id === card(all[0], "recipe_doc")?.id && c.version >= 3; }],
