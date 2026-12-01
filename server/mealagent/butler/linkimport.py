@@ -14,7 +14,7 @@ import httpx
 
 UA = ("Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 "
       "(KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1")
-HOSTS = ("douyin.com", "iesdouyin.com", "xiaohongshu.com", "xhslink.com", "bilibili.com", "b23.tv")
+HOSTS = ("douyin.com", "iesdouyin.com", "xiaohongshu.com", "xhslink.com", "xhslink.cn", "rednote.com", "bilibili.com", "b23.tv")
 URL_RE = re.compile(r"https?://[A-Za-z0-9.\-]+(?:/[^\s，。！？、一-鿿]*)?")
 _hits: dict[str, list[float]] = {}
 DEBUG: dict = {}   # 最近一次解析的诊断信息（/api/resolve?debug=1 时一起返回）
@@ -215,7 +215,7 @@ def resolve(text: str) -> dict:
         try:
             if "douyin" in host:
                 out = _douyin(c, url)
-            elif "xiaohongshu" in host or "xhslink" in host:
+            elif "xiaohongshu" in host or "xhslink" in host or "rednote" in host:
                 out = _xhs(c, url)
             else:
                 out = _bili(c, url)

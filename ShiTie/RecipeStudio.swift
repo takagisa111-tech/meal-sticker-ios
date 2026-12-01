@@ -281,7 +281,7 @@ struct VideoStrip: View {
 
 /// 抖音 / 小红书 / B 站的分享文字里有没有链接
 func recipeLinkIn(_ text: String) -> Bool {
-    text.range(of: #"https?://[^\s]*(douyin\.com|xiaohongshu\.com|xhslink\.com|bilibili\.com|b23\.tv)"#, options: .regularExpression) != nil
+    text.range(of: #"https?://[^\s]*(douyin\.com|xiaohongshu\.com|xhslink\.(com|cn)|rednote\.com|bilibili\.com|b23\.tv)"#, options: .regularExpression) != nil
 }
 
 /// 粘贴分享链接：服务器解析 → 手机下载视频 → 走和相册视频一样的本地处理；图文笔记直接把图交给管家

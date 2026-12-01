@@ -437,6 +437,10 @@ class Turn:
         from .recipe_doc import extract
         return extract(self, source, text, author, image_ids)
 
+    def import_link(self, text: str):
+        from .recipe_doc import import_link
+        return import_link(self, text)
+
     def update_recipe(self, doc_id: str, answer: str):
         from .recipe_doc import update
         return update(self, doc_id, answer)
@@ -709,6 +713,8 @@ SCHEMAS = [
     _f("extract_recipe", "把做菜视频（手机已转写好配音、字幕并截了关键帧）、手写 / 印刷菜谱照片、或家人口述的做法整理成一份结构化菜谱卡片（步骤配视频截图）。程序会找出「适量」「炖烂」这类说不清的地方。",
        {"source": {"type": "string", "enum": ["video", "photo", "voice"]}, "text": {**S, "description": "用户的补充说明；口述时写这道菜叫什么、谁讲的"},
         "author": {**S, "description": "谁的菜谱，如「妈妈」「外婆」"}, "image_ids": A}, ["source"]),
+    _f("import_link", "用户直接发来抖音 / 小红书 / B站的分享链接或分享文案（消息里没有「[附视频 …]」）时用：服务器解析链接，按文案和图片整理成菜谱卡片。",
+       {"text": {**S, "description": "用户发来的整段分享文字"}}, ["text"]),
     _f("update_recipe", "用户回答了追问或补充了做法后，修改正在整理的菜谱（把模糊的量和时间改具体，加步骤）。", {"doc_id": S, "answer": {**S, "description": "用户原话"}}, ["doc_id", "answer"]),
     _f("healthify_recipe", "给一份整理好的菜谱出「还是这个味儿但更健康」的改法（最多 4 处，减油减糖减盐换瘦肉），按当前成员的目标和健康情况。", {"doc_id": S}, ["doc_id"]),
     _f("check_food_safety", "用确定性规则检查食物对某位成员是否安全：过敏原、忌口、猫狗有毒食物、老人咀嚼。", {"foods": A, "member_id": MID}, ["foods"]),
@@ -757,7 +763,7 @@ LABELS = {
     "add_to_shopping_list": ("🛒", "整理购物清单"), "design_journal": ("🎨", "设计手账排版"),
     "edit_meal": ("✏️", "修改记录"), "delete_meal": ("🗑️", "准备删除记录"), "update_settings": ("⚙️", "修改设置"),
     "share_journal": ("📤", "准备导出分享"), "create_reminder": ("⏰", "设提醒"), "plan_occasion": ("🍽️", "按每位客人排菜并检查"),
-    "extract_recipe": ("🎬", "整理成菜谱"), "update_recipe": ("✍️", "把说不清的改具体"), "healthify_recipe": ("🥗", "出健康版"),
+    "extract_recipe": ("🎬", "整理成菜谱"), "import_link": ("🔗", "解析分享链接"), "update_recipe": ("✍️", "把说不清的改具体"), "healthify_recipe": ("🥗", "出健康版"),
     "taste_profile": ("👅", "看你的口味画像"), "order_takeout": ("🛵", "准备外卖下单"), "find_restaurants": ("📍", "找附近的店"),
 }
 
@@ -812,7 +818,7 @@ def summarize(name: str, args: dict, res) -> str:
             return f'{res.get("style")} · {res.get("title")} · {len(res.get("decorations", []))} 个装饰'
         if name == "get_recipe":
             return res.get("title", "")
-        if name in ("extract_recipe", "update_recipe"):
+        if name in ("extract_recipe", "update_recipe", "import_link"):
             if res.get("ok") is False:
                 return "等对方开始讲"
             v = res.get("still_vague", [])

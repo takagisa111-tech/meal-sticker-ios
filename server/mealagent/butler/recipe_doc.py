@@ -312,3 +312,42 @@ def from_book(tb, rid: str) -> dict | None:
         if d.get("id") == rid:
             return d
     return None
+
+
+def import_link(tb, text: str) -> dict:
+    """App 没拦下来、链接直接发进对话时的兜底：服务器解析分享页，用文案 + 封面 / 笔记图片整理（没有视频画面和配音）。"""
+    from . import linkimport
+    try:
+        info = linkimport.resolve(text)
+    except linkimport.LinkError as e:
+        return {"error": str(e) + "。也可以在 App 里点「＋ → 粘贴视频链接」，或保存到相册后用「相册视频变菜谱」"}
+    import base64
+    import httpx
+    ids = []
+    urls = (info.get("images") or [])[:6] or ([info["cover"]] if info.get("cover") else [])
+    with httpx.Client(headers=info.get("headers") or {}, follow_redirects=True, timeout=12) as c:
+        for k, u in enumerate(urls):
+            try:
+                r = c.get(u)
+                if r.status_code == 200 and len(r.content) > 2000:
+                    from io import BytesIO
+                    from PIL import Image
+                    im = Image.open(BytesIO(r.content)).convert("RGB")   # 小红书是 webp，统一转成小 jpeg
+                    im.thumbnail((768, 768))
+                    buf = BytesIO()
+                    im.save(buf, "JPEG", quality=80)
+                    iid = f"L{k}"
+                    tb.ctx.images[iid] = "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode()
+                    ids.append(iid)
+            except Exception:  # noqa: BLE001  图下载 / 解码失败就只用文案
+                pass
+    tb.emit({"type": "note", "text": f'{info["platform"]}：读了文案' + (f"和 {len(ids)} 张图" if ids else "")})
+    caption = f'{info.get("title", "")}\n{info.get("text", "")}'.strip()
+    tb.history_user.append(f'把这篇{info["platform"]}内容整理成菜谱。文案：{caption}')
+    res = extract(tb, "photo", caption[:1500], "", ids)
+    if "doc_id" in res:
+        d = tb.docs[res["doc_id"]]
+        d["origin"] = info["platform"] + (f' @{info["author"]}' if info.get("author") else "")
+        if info.get("video"):
+            res["note"] += "（这是视频，这次只看了文案和封面；想按视频画面和配音整理更准，请在 App 里点「＋ → 粘贴视频链接」）"
+    return res
