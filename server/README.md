@@ -11,7 +11,8 @@ What sets the project apart is that **every AI technique was A/B-tested before i
 | Questions over 4 months of meal history answered exactly (30 questions) | 23% (full log in prompt) | **100%** (Text-to-SQL agent) | 11× cheaper |
 | Weekly menus satisfying all 7 constraints (12 scenarios) | 0% (one-shot) | **100%** (RAG + verify-and-revise agent) | |
 | Whole system, 90 mixed requests | 58% (always single call) | **97%** (LLM router) | 36% cheaper and 37% faster than always-agent |
-| Text meal → carbs within ±7.5 g, public **NutriBench** (ICLR 2025), 500 meals | 54.2% (direct prompt, same model) | **77.6%** (USDA retrieval + code calculator) | **+23.4 pts** (95% CI +18.2 to +28.4); paper's best reported: GPT-4o 66.8% |
+| Text meal → carbs within ±7.5 g, public **NutriBench** (ICLR 2025), all 11,557 test meals | 56.2% (direct prompt, same model) | **81.3%** (USDA retrieval + code calculator) | **+25.1 pts** (95% CI +24.1 to +26.1); paper's best reported: GPT-4o 66.8% |
+| Chinese recipes → carbs within ±7.5 g (*Scientific Data* 2026, 400 dishes) | 56.0% (direct prompt) | **83.8%** (App's Chinese prompt) | **+27.8 pts** (95% CI +22.5 to +33.5) |
 
 iOS app: [meal-sticker-ios](https://github.com/takagisa111-tech/meal-sticker-ios)
 
@@ -177,38 +178,51 @@ Raw results: `results/butler_eval.json`.
 
 The three remaining failures are honest misses, not harness bugs: two multi-turn edits where the model answered without calling the tool (the self-check above was extended to these patterns after this run), and one date question where the first SQL query errored before the agent recovered and answered correctly.
 
-## 4. Public benchmark: NutriBench (text meal → nutrition)
+## 4. Public benchmarks: NutriBench (full set) and Chinese dishes
 
-The butler's own benchmark above was written by me. To check the core estimation step on data I did not write, I used **NutriBench** (UC Santa Barbara, ICLR 2025; CC BY-NC-SA 4.0): 11,857 human-verified meal descriptions built from real dietary-intake records (US WWEIA and FAO/WHO GIFT), each labelled with carbs, protein, fat and energy. The paper's headline metric is **carbohydrate Acc@7.5** (share of meals within ±7.5 g); its best reported result is GPT-4o with chain-of-thought at **66.82%**.
+The butler benchmark above was written by me. To test the core estimation step on data I did not write, I used two public datasets. Same model (DeepSeek), same meals, methods compared with paired bootstrap 95% CIs (2,000 resamples). Code: `evals/nutribench.py`, `evals/cn_recipes.py`.
 
-Same model (DeepSeek), same meals, four methods. `evals/nutribench.py`, results in `results/nutribench_v1_500_300.json`:
-- **Base / CoT**: the paper's two prompting baselines.
-- **App**: the prompt the App ships today (item-by-item estimate, totals summed by code).
-- **Tool (new)**: the model only splits the meal and chooses the matching food from USDA FNDDS candidates (BM25 + dense retrieval, RRF); nutrients = grams × per-100 g values, **computed in code**, so the model never does arithmetic.
+### 4a. NutriBench, all 11,857 meals
 
-**Set A: 500 random meals from the full v1 set (same mix as the paper; 94% US).**
+**NutriBench** (UC Santa Barbara, ICLR 2025, CC BY-NC-SA 4.0): human-verified meal descriptions from real dietary-intake records (US WWEIA and FAO/WHO GIFT), labelled with carbs, protein, fat and energy. Headline metric: **carbohydrate Acc@7.5** (share of meals within ±7.5 g). The paper's best reported result is **GPT-4o + CoT, 66.82%**.
+
+Methods:
+- **Base / CoT**: the paper's prompting baselines.
+- **Tool v2 (mine)**: the model only splits the meal and picks the matching food from USDA FNDDS candidates (BM25 + dense retrieval, RRF). Nutrients = grams × per-100 g values, **computed in code**.
+
+Development discipline: I set aside 300 meals as a tuning set, iterated only there (v1 → v2: keep mixed dishes whole instead of splitting them, give the model more serving-size weights, ask for a match-quality label), then ran the full set once. Main results exclude the tuning meals (11,557).
 
 | Method | Carb Acc@7.5 | Carb MAE | Energy MAE | Energy wMAPE | Cost / meal |
 |---|---|---|---|---|---|
-| Base | 54.2% | 11.6 g | 84 kcal | 24.4% | $0.0001 |
-| CoT | 69.8% | 8.4 g | 62 kcal | 18.0% | $0.0002 |
-| App (shipped prompt) | 65.6% | 8.5 g | 64 kcal | 18.6% | $0.0007 |
-| **Tool (new)** | **77.6%** | **6.5 g** | **54 kcal** | **15.8%** | $0.0007 |
+| Base | 56.2% | 11.2 g | 80 kcal | 23.4% | $0.0001 |
+| CoT | 70.0% | 8.1 g | 60 kcal | 17.5% | $0.0002 |
+| **Tool v2** | **81.3%** | **5.1 g** | **40 kcal** | **11.6%** | $0.0010 |
+| *GPT-4o + CoT (paper)* | *66.8%* | | | | |
 
-Paired bootstrap (2,000 resamples): Tool vs Base **+23.4 pts** (95% CI +18.2 to +28.4); Tool vs CoT **+7.8 pts** (+3.4 to +12.0). With gram amounts the Tool reaches 86.2% (CoT 74.3%).
+- Tool v2 vs Base **+25.1 pts** (95% CI +24.1 to +26.1); vs CoT **+11.3 pts** (+10.5 to +12.2).
+- With gram amounts: 88.2% (CoT 77.5%). With household measures ("1 cup"): 74.0% (CoT 62.0%).
+- The v1 → v2 change on the earlier 500-meal sample: +3.8 pts (CI +1.0 to +6.8), energy MAE 54 → 40 kcal.
 
-**Set B: 300 random non-US meals (FAO/WHO GIFT only).** This is the fair test. The US labels were computed from USDA FNDDS, the same database the Tool looks values up in, so part of the Set A gain is matching the label source. Non-US labels come from other food-composition tables.
+**The honest caveat: non-US meals (784).** The US labels were computed from USDA FNDDS, the same database the tool reads, so part of the US gain is reading the label source. On non-US meals, whose labels come from other food tables, Tool v2 beats Base (+6.1 pts, CI +2.9 to +9.4) but only ties CoT (78.4% vs 77.5%; +0.9 pts, CI −2.0 to +3.7). A routing rule that averages with CoT when the database match is poor changed almost nothing, because the model rated 97% of its matches as good.
 
-| Method | Carb Acc@7.5 | Carb MAE | Energy wMAPE |
-|---|---|---|---|
-| Base | 71.7% | 8.6 g | 32.4% |
-| CoT | 77.7% | 7.8 g | 29.4% |
-| App (shipped prompt) | 75.3% | 7.6 g | 31.8% |
-| **Tool (new)** | **78.3%** | 7.7 g | **27.7%** |
+### 4b. Chinese dishes (the App's real users)
 
-On independent labels the Tool still beats Base (+6.7 pts, CI +2.0 to +12.0) but **ties CoT** (+0.7 pts, CI −3.3 to +4.7).
+NutriBench has no Chinese meals. I used **3,302 Chinese dishes** from six regional cuisines published in *Scientific Data* (2026, CC BY 4.0), with per-serving nutrients computed from the Chinese food composition tables (independent of USDA). 400 random dishes, each asked two ways in Chinese:
 
-**What this says.** (1) Separating *understanding* (LLM) from *lookup and arithmetic* (database + code) is the biggest win wherever the database covers the foods. (2) Without that coverage it is only as good as careful step-by-step prompting. (3) The App's shipped prompt is tuned for Chinese home portions and is slightly *worse* than plain CoT on this English benchmark (−4.2 pts on Set A, CI −8.2 to −0.6), which argues for routing explicit-amount inputs to the Tool. Error analysis of the Tool's misses: composite dishes split into parts with a component dropped (a "roast beef sandwich" without the bread), and household measures mapped to the wrong portion weight. I did not tune prompts on this test set.
+| Method | Recipe given ("用料 + 克数，吃了其中一人份") | Dish name only ("一人份的 XX") |
+|---|---|---|
+| Base | 56.0% | 46.5% |
+| CoT | 10.8% | **56.8%** |
+| **App's Chinese prompt** | **83.8%** | 52.0% |
+| USDA tool (v2 + scaling by servings) | 61.8% | 43.0% |
+
+(Carb Acc@7.5.) App prompt vs Base on recipes: **+27.8 pts** (CI +22.5 to +33.5). CoT collapses on recipes because it sums the whole recipe and forgets to divide by servings. The USDA tool does not transfer to Chinese ingredients (顶汤, 海鲜酱, 太白粉). All methods overestimate fat and energy by about 1.5–2× because the labels use edible weights (e.g. oil actually absorbed), which the dataset does not publish, so Chinese comparisons use carbs (and protein, where the App prompt also has the lowest error: 6.9 g vs Base 10.8 g).
+
+### What this says
+
+1. **Separate understanding from lookup and arithmetic**: let the model parse, let a database and code do the numbers. This is the biggest single win wherever the database covers the food: +25 pts on NutriBench, above the paper's GPT-4o result with a cheaper model.
+2. **No single method wins everywhere.** Database lookup wins on Western foods with stated amounts. The App's Chinese-tuned prompt wins on Chinese recipes. Step-by-step reasoning wins when only a dish name is given. The right design is a router by input type, and these benchmarks give the routing rule.
+3. **Check where a gain comes from.** Splitting by label source (US vs non-US) showed that part of the headline gain is database overlap, not reasoning.
 
 ## Knowledge sources
 
