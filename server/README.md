@@ -203,7 +203,7 @@ Development discipline: I set aside 300 meals as a tuning set, iterated only the
 - With gram amounts: 88.2% (CoT 77.5%). With household measures ("1 cup"): 74.0% (CoT 62.0%).
 - The v1 → v2 change on the earlier 500-meal sample: +3.8 pts (CI +1.0 to +6.8), energy MAE 54 → 40 kcal.
 
-**The honest caveat: non-US meals (784).** The US labels were computed from USDA FNDDS, the same database the tool reads, so part of the US gain is reading the label source. On non-US meals, whose labels come from other food tables, Tool v2 beats Base (+6.1 pts, CI +2.9 to +9.4) but only ties CoT (78.4% vs 77.5%; +0.9 pts, CI −2.0 to +3.7). A routing rule that averages with CoT when the database match is poor changed almost nothing, because the model rated 97% of its matches as good.
+**The honest caveat: non-US meals (784).** The US labels were computed from USDA FNDDS, the same database the tool reads, so part of the US gain is reading the label source. On non-US meals, whose labels come from other food tables, Tool v2 beats Base (+6.1 pts, CI +2.9 to +9.4) but only ties CoT (78.4% vs 77.5%; +0.9 pts, CI −2.0 to +3.7). A routing rule that averages with CoT when the database match is poor changed almost nothing, because the model rated every item a good match in 96% of meals.
 
 ### 4b. Chinese dishes (the App's real users)
 
