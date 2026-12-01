@@ -70,12 +70,31 @@ def _clean_food(f: dict, pet: bool) -> dict | None:
     return out
 
 
+KCAL_CAP = re.compile(r"(?:不超过|不要超过|别超过|低于|少于|最多|控制在)\s*(\d{3,4})\s*(?:千卡|kcal|大卡|卡)|(\d{3,4})\s*(?:千卡|kcal|大卡|卡)\s*(?:以内|以下|之内)")
+
+
+def _kcal_cap(text: str) -> float | None:
+    """「每顿不超过500千卡」「500大卡以内」→ 500。一天总量（1500 以上）不当成每顿上限。"""
+    m = KCAL_CAP.search(text or "")
+    if not m:
+        return None
+    v = float(m.group(1) or m.group(2))
+    return v if 200 <= v <= 1200 else None
+
+
 class Turn:
     """一轮对话里的工具状态。emit 用来把内层进度（plan_week 的子步骤、记忆写入）实时推给 App。"""
 
     def __init__(self, ctx: Ctx, stats: RunStats, emit: Callable[[dict], None], prior_drafts: dict | None = None,
                  prior_docs: dict | None = None, history_user: list[str] | None = None, dialogue: list | None = None):
-        self.ctx, self.stats, self.emit = ctx, stats, emit
+        self.ctx, self.stats = ctx, stats
+        self.actions: list[dict] = []   # 这一轮真正发出去的动作（提醒 / 设置…），给「说了没做」自检用
+
+        def _emit(ev: dict):
+            if ev.get("type") == "action" and isinstance(ev.get("action"), dict):
+                self.actions.append(ev["action"])
+            emit(ev)
+        self.emit = _emit
         self.drafts: dict[str, dict] = dict(prior_drafts or {})   # 包括之前几轮的草稿（从 memo 里恢复）
         self.new_drafts: list[str] = []
         self.cards: list[dict] = []
@@ -429,6 +448,11 @@ class Turn:
         m = self.ctx.member(member_id)
         if self.ctx.kind(m["id"]) in ("dog", "cat"):
             return {"error": "宠物不需要排菜单，建议按目标热量喂主粮"}
+        cap = _kcal_cap(" ".join([requirements or ""] + self.history_user[-1:]))
+        if cap and (not kcal_max or float(kcal_max) > cap):   # 用户明说了「每顿不超过 X 千卡」→ 以用户的话为准
+            kcal_max = cap
+            if not kcal_min or float(kcal_min) >= cap:
+                kcal_min = min(200, round(cap * 0.5))
         res = run_plan(self, m, max(2, min(int(days or 7), 7)), requirements, kcal_min, kcal_max)
         return res
 

@@ -73,6 +73,23 @@ def _history(body: dict) -> tuple[list[dict], dict]:
     return msgs, drafts
 
 
+CLAIMS = [   # (话术, 这一轮应该出现的卡片 / 动作)
+    (re.compile(r"(点|在)(一下)?(下面的?|上面的?)?卡片(上|里)?.{0,6}(确认|删除|保存|记下|看)|卡片(上|里)(点|确认)"), lambda t: bool(t.cards or t.new_drafts or t.new_docs)),
+    (re.compile(r"(已经?|帮你)(删|删除)(掉|了)"), lambda t: any(c["kind"] == "confirm" for c in t.cards)),
+    (re.compile(r"提醒(已经?)?(设|定)好|(已经?|帮你)设(了|好)(一个)?提醒"), lambda t: any(a.get("kind") == "notify" for a in t.actions)),
+    (re.compile(r"(已经?|帮你)(加|放)(进|到|入)(了)?购物清单"), lambda t: any(c["kind"] == "shopping" for c in t.cards)),
+]
+
+
+def _unbacked_claims(text: str, turn: Turn) -> list[str]:
+    out = []
+    for pat, ok in CLAIMS:
+        m = pat.search(text or "")
+        if m and not ok(turn):
+            out.append(m.group(0))
+    return out
+
+
 def _memo(turn: Turn, final: str) -> str:
     parts = []
     for did in turn.new_drafts:
@@ -180,6 +197,7 @@ def run(body: dict) -> Iterator[dict]:
                 [(m["role"], m["content"]) for m in hist])
     msgs = [{"role": "system", "content": _system(ctx, hist[-1]["content"])}] + hist
     final = ""
+    reflected = False
     try:
         for step in range(MAX_STEPS + 1):
             tools = SCHEMAS if step < MAX_STEPS else None
@@ -199,6 +217,17 @@ def run(body: dict) -> Iterator[dict]:
             msgs.append(assistant)
             final += text
             if not calls:
+                # 自检：嘴上说做了（「点卡片确认」「已删除」「提醒设好了」），实际没调用对应工具 → 提醒它补上，再来一轮
+                miss = _unbacked_claims(text, turn) if step < MAX_STEPS - 1 and not reflected else []
+                if miss:
+                    reflected = True
+                    msgs.append({"role": "system", "content": "检查：你刚才说「" + "、".join(miss) + "」，但这一轮没有调用对应的工具，"
+                                 "用户看不到卡片、也什么都没发生。现在立刻调用正确的工具把这件事做了（不要重复刚才的话，做完一句话说明）；"
+                                 "如果确实做不到，就直说做不到。"})
+                    if text and not text.endswith("\n"):
+                        yield {"type": "text", "delta": "\n"}
+                        final += "\n"
+                    continue
                 break
             if text and not text.endswith("\n"):
                 yield {"type": "text", "delta": "\n"}

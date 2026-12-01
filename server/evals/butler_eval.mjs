@@ -11,14 +11,15 @@ const PATTERN = [
   ["breakfast", "豆浆油条", 520, "中式", ["fried"], [["油条", 80, "grain"], ["豆浆", 300, "soy_nut"]], "photo", ""],
   ["lunch", "黄焖鸡米饭", 780, "鲁菜", ["high_salt", "fatty"], [["鸡腿肉", 150, "meat"], ["米饭", 250, "grain"], ["土豆", 60, "tuber"]], "takeout", "杨铭宇黄焖鸡"],
   ["dinner", "番茄炒蛋盖饭", 620, "家常", [], [["番茄", 150, "veg"], ["鸡蛋", 100, "egg"], ["米饭", 200, "grain"]], "photo", ""],
-  ["lunch", "麻辣烫", 690, "川菜", ["spicy", "high_salt"], [["青菜", 120, "dark_veg"], ["粉丝", 80, "grain"], ["牛肉丸", 60, "meat"]], "takeout", "杨国福麻辣烫"],
-  ["dinner", "清蒸鲈鱼+米饭", 540, "粤菜", [], [["鲈鱼", 200, "seafood"], ["米饭", 180, "grain"], ["西兰花", 100, "dark_veg"]], "text", ""],
+  ["dinner", "麻辣烫", 690, "川菜", ["spicy", "high_salt"], [["青菜", 120, "dark_veg"], ["粉丝", 80, "grain"], ["牛肉丸", 60, "meat"]], "takeout", "杨国福麻辣烫"],
+  ["lunch", "清蒸鲈鱼+米饭", 540, "粤菜", [], [["鲈鱼", 200, "seafood"], ["米饭", 180, "grain"], ["西兰花", 100, "dark_veg"]], "text", ""],
   ["breakfast", "燕麦牛奶", 320, "西式", [], [["燕麦", 50, "whole_grain"], ["牛奶", 250, "dairy"]], "text", ""],
 ];
+// 同一天每个时段只有一顿（i 奇偶分组：早/午/晚各一次）
 const TIME = { breakfast: "08:10", lunch: "12:20", dinner: "19:00" };
 const records = [];
 for (let n = 14; n >= 1; n--) PATTERN.forEach((d, i) => {
-  if ((n + i) % 2) records.push({ id: `h${n}_${i}`, member: "me", date: day(n), slot: d[0], time: TIME[d[0]], title: d[1], kcal: d[2], protein: 25, carbs: 80, fat: 20, fiber: 4,
+  if ((n + i) % 2 && !(day(n) === "2026-11-25" && d[0] === "dinner")) records.push({ id: `h${n}_${i}`, member: "me", date: day(n), slot: d[0], time: TIME[d[0]], title: d[1], kcal: d[2], protein: 25, carbs: 80, fat: 20, fiber: 4,
     cuisine: d[3], flags: d[4], foods: d[5].map(f => ({ name: f[0], grams: f[1], group: f[2] })), source: d[6], shop: d[7] });
 });
 // 设计好的「热量最高的一天」
