@@ -426,11 +426,18 @@ class Turn:
             tags = [r["category"]] + r["ingredients"]
             return sum(lw.get(t, 0) for t in tags) * 0.003 - sum(dw.get(t, 0) for t in tags) * 0.004 + (0.01 if r["title"] in tp["liked"] else 0)
         hits = sorted(hits, key=lambda h: -(h[1] + pref(rs[h[0]])))
+        blocked = []      # 用户点名的菜因过敏/忌口被排除：要告诉模型原因，不然它会说「库里没有」
+        q = re.sub(r"\s+", "", query or "")
         for i, _ in hits:
             r = rs[i]
             if r["title"] in tp["disliked"]:
                 continue
-            if r["category"] in HIDE_CATS or self._recipe_ok(r, m, [str(a) for a in avoid or []]):
+            if r["category"] in HIDE_CATS:
+                continue
+            bad = self._recipe_ok(r, m, [str(a) for a in avoid or []])
+            if bad:
+                if q and len(r["title"]) >= 2 and (r["title"] in q or q in r["title"]) and len(blocked) < 3:
+                    blocked.append({"title": r["title"], "reason": "；".join(dict.fromkeys(bad))})
                 continue
             if max_kcal and r.get("kcal") and r["kcal"] > max_kcal:
                 continue
@@ -446,9 +453,11 @@ class Turn:
                         **({"matches_taste": liked_hit[:3]} if liked_hit else {})})
             if len(out) >= k:
                 break
+        extra = {"excluded_for_safety": blocked,
+                 "note": "用户点名的这道菜库里有，但对" + ("用户本人" if m["id"] == "me" else (m.get("name") or "这位成员")) + "不安全，已排除：回答时先明确说出原因（比如含花生、你花生过敏），不要说库里没有；可以给安全的替代做法"} if blocked else {}
         if not out:
-            return {"results": [], "hint": "没找到；换个更宽泛的关键词，或减少 must_use"}
-        return {"results": out}
+            return {"results": [], **extra, **({} if blocked else {"hint": "没找到；换个更宽泛的关键词，或减少 must_use"})}
+        return {"results": out, **extra}
 
     def get_recipe(self, recipe_id: str):
         if recipe_id.startswith("K"):     # 用户菜谱本里的（或正在整理的）
