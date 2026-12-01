@@ -132,6 +132,10 @@ def normalize(doc: dict, frames: list[str] | None = None) -> dict:
 STOP = re.compile(r"(都清楚|都知道|不用问|别问|不问了|就这样|就这些|随便|差不多就行|按你估的|你看着办)")
 
 
+def _strip_about(a: str) -> str:
+    return re.sub(r"^(约|大约|大概)\s*", "", a)
+
+
 def _key(d: dict, q: dict) -> str:
     """追问对应的用料名 / 第几步（文字改了也认得出是同一处）。"""
     kind, _, k = q.get("where", "").partition(":")
@@ -153,7 +157,7 @@ def _questions(d: dict) -> list[dict]:
         if i["vague"]:
             heavy = any(h in i["name"] for h in HEAVY)
             qs.append({"where": f"ing:{k}", "text": f'{i["name"]} {i["amount"] or "（没说多少）"}',
-                       "ask": f'{i["name"]}大概放多少？' + (f'（先按{re.sub(r"^(约|大约|大概)\s*", "", i["amount"])}算的）' if i.get("estimated") else ""),
+                       "ask": f'{i["name"]}大概放多少？' + (f'（先按{_strip_about(i["amount"])}算的）' if i.get("estimated") else ""),
                        "score": (3 if heavy else 1) + i["kcal"] / 200})
     for k, s in enumerate(d["steps"]):
         if s["vague"]:
@@ -234,10 +238,20 @@ def extract(tb, source: str = "video", text: str = "", author: str = "", image_i
     return _summary(doc)
 
 
+def _find_doc(tb, doc_id: str) -> dict | None:
+    """按 id 找：这段对话里整理过的 → 菜谱本里的 → id 不对时用最近整理的那份（用户说的一般就是它）。"""
+    d = tb.docs.get(doc_id) or from_book(tb, doc_id)
+    if not d and tb.docs:
+        d = list(tb.docs.values())[-1]
+    if d:
+        tb.docs[d["id"]] = d
+    return d
+
+
 def update(tb, doc_id: str, answer: str) -> dict:
-    doc = tb.docs.get(doc_id) or (next(iter(tb.docs.values())) if len(tb.docs) == 1 else None)
+    doc = _find_doc(tb, doc_id)
     if not doc:
-        return {"error": f"找不到菜谱草稿 {doc_id}"}
+        return {"error": "这段对话里没有正在整理的菜谱（也不在菜谱本里）。请用户把链接 / 视频重新发一次"}
     before = {_key(doc, q): q["text"] for q in doc.get("vague", [])}
     slim = {k: doc[k] for k in ("title", "servings", "cuisine", "tags", "ingredients", "steps", "tips")}
     raw = chat_json(UPDATE.format(doc=json.dumps(slim, ensure_ascii=False), answer=answer), stats=tb.stats,
@@ -263,9 +277,9 @@ def update(tb, doc_id: str, answer: str) -> dict:
 
 
 def healthify(tb, doc_id: str) -> dict:
-    doc = tb.docs.get(doc_id) or (next(iter(tb.docs.values())) if len(tb.docs) == 1 else None)
+    doc = _find_doc(tb, doc_id)
     if not doc:
-        return {"error": f"找不到菜谱草稿 {doc_id}"}
+        return {"error": "这段对话里没有正在整理的菜谱（也不在菜谱本里）。请用户把链接 / 视频重新发一次"}
     m = tb.ctx.member()
     who = tb._who(m) + ("，想减脂" if m.get("goal") == "lose" else "") + (f'，健康：{m["health"]}' if m.get("health") else "")
     slim = {k: doc[k] for k in ("title", "servings", "ingredients", "steps")}
