@@ -1,7 +1,7 @@
 """公开基准 NutriBench：从一句话的餐食描述估算营养（UCSB，ICLR 2025，CC BY-NC-SA 4.0）。
 https://huggingface.co/datasets/dongx1997/NutriBench   论文 arXiv:2407.12843
 
-数据：v1 共 11,857 条描述，来自美国 WWEIA 和 FAO/WHO GIFT 的真实膳食记录（多个国家），人工核验，
+数据：v1 共 11,857 条描述（论文用的版本），来自美国 WWEIA 和 FAO/WHO GIFT 的真实膳食记录，人工核验，
 标注了碳水、蛋白质、脂肪和热量。serving_type = metric（克数）或 natural（"一杯""一片"这类家常量词）。
 论文主指标：碳水 Acc@7.5（估算值和真值相差不超过 ±7.5 g 的比例）。论文里最好的是 GPT-4o + CoT，66.82%。
 
@@ -52,27 +52,42 @@ def _get(url: str, tries: int = 5):
             time.sleep(2 * (i + 1))
 
 
+SPLITS = ["wweia_meal_metric", "wweia_meal_natural", "who_meal_metric", "who_meal_natural"]   # v1 = 论文的 11,857 条
+
+
 def load() -> list[dict]:
+    """直接下载仓库里的 4 个 parquet 文件（约 0.9 MB），比逐页调 datasets-server 稳（后者会 429 限流）。"""
     if not CACHE.exists():
+        import io
+        import pandas as pd
         CACHE.parent.mkdir(parents=True, exist_ok=True)
-        base = "https://datasets-server.huggingface.co/rows?dataset=" + DATASET.replace("/", "%2F") + f"&config={CONFIG}&split=train"
-        total = _get(base + "&offset=0&length=1")["num_rows_total"]
-        print(f"下载 NutriBench {CONFIG}：{total} 条 …")
         rows = []
-        for off in range(0, total, 100):
-            page = _get(base + f"&offset={off}&length=100")
-            for r in page["rows"]:
-                rows.append({"idx": r["row_idx"], **r["row"]})
-            time.sleep(0.15)
+        for sp in SPLITS:
+            url = f"https://huggingface.co/datasets/{DATASET}/resolve/main/{CONFIG}/{sp}-00000-of-00001.parquet"
+            print(f"下载 {url}")
+            req = urllib.request.Request(url, headers={"User-Agent": "meal-agent-eval"})
+            df = pd.read_parquet(io.BytesIO(urllib.request.urlopen(req, timeout=120).read()))
+            src, _, st = sp.split("_")
+            for i, r in enumerate(df.to_dict("records")):
+                rows.append({"idx": f"{sp}:{i}", "source": src, "serving_type": st, "meal_description": str(r["meal_description"]),
+                             **{k: float(r[k]) for k in KEYS}})
         with open(CACHE, "w") as f:
             for r in rows:
                 f.write(json.dumps(r, ensure_ascii=False) + "\n")
+        print(f"共 {len(rows)} 条")
     return [json.loads(l) for l in CACHE.read_text().splitlines()]
 
 
-def sample(rows: list[dict], n: int) -> list[dict]:
+def sample(rows: list[dict], n: int, n_who: int) -> tuple[list[dict], set, set]:
+    """A：全集随机 n 条（和论文同分布，可以对照论文成绩）；
+    B：只从 FAO/WHO GIFT 来源（非美国）里随机 n_who 条。美国那部分的标注本身来自 USDA 数据库，
+       而 tool 方法查的也是 USDA 数据库，所以 B 才是和标注来源无关的公平检验。"""
     rows = sorted(rows, key=lambda r: r["idx"])
-    return random.Random(SEED).sample(rows, min(n, len(rows)))
+    a = random.Random(SEED).sample(rows, min(n, len(rows)))
+    who = [r for r in rows if r["source"] == "who"]
+    b = random.Random(SEED + 1).sample(who, min(n_who, len(who)))
+    items = {r["idx"]: r for r in a + b}
+    return list(items.values()), {r["idx"] for r in a}, {r["idx"] for r in b}
 
 
 # ---------------- 方法 ----------------
@@ -252,49 +267,60 @@ def summarize(items: list[dict], per: list[dict]) -> dict:
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--n", type=int, default=500)
+    ap.add_argument("--n_who", type=int, default=300)
     ap.add_argument("--variants", nargs="+", default=list(VARIANTS))
     ap.add_argument("--workers", type=int, default=8)
     a = ap.parse_args()
-    items = sample(load(), a.n)
-    print(f"NutriBench {CONFIG}：抽样 {len(items)} 条（seed {SEED}）；metric {sum(x['serving_type'] == 'metric' for x in items)}，"
-          f"natural {sum(x['serving_type'] == 'natural' for x in items)}")
+    items, set_a, set_b = sample(load(), a.n, a.n_who)
+    print(f"NutriBench {CONFIG}：A 全集随机 {len(set_a)} 条 + B 非美国来源 {len(set_b)} 条（seed {SEED}），合计 {len(items)} 条")
     pers = {}
     for v in a.variants:
         pers[v] = score(items, run_variant(v, items, a.workers))
-    subsets = {"all": lambda x: True, "metric": lambda x: x["serving_type"] == "metric", "natural": lambda x: x["serving_type"] == "natural",
-               "usa": lambda x: x.get("country") == "USA", "non_usa": lambda x: x.get("country") != "USA"}
+    subsets = {"A_paper_sample": lambda x: x["idx"] in set_a,
+               "A_metric": lambda x: x["idx"] in set_a and x["serving_type"] == "metric",
+               "A_natural": lambda x: x["idx"] in set_a and x["serving_type"] == "natural",
+               "B_non_us_who": lambda x: x["idx"] in set_b,
+               "B_metric": lambda x: x["idx"] in set_b and x["serving_type"] == "metric",
+               "B_natural": lambda x: x["idx"] in set_b and x["serving_type"] == "natural"}
     report = {"benchmark": f"NutriBench {CONFIG} (HF {DATASET})", "n": len(items), "seed": SEED, "model": config.DEEPSEEK_MODEL,
-              "labels": {v: LABEL[v] for v in a.variants}, "results": {}, "paired_vs_base": {}}
+              "labels": {v: LABEL[v] for v in a.variants},
+              "reference": "论文 v1 全量上报告的最好成绩：GPT-4o + CoT，碳水 Acc@7.5 = 66.82%（arXiv:2407.12843）", "results": {}}
     for sname, f in subsets.items():
         ids = {x["idx"] for x in items if f(x)}
         sub = [x for x in items if x["idx"] in ids]
         report["results"][sname] = {v: summarize(sub, [p for p in pers[v] if p["idx"] in ids]) for v in a.variants}
-    if "base" in pers:
-        for v in a.variants:
-            if v == "base":
-                continue
-            b = {p["idx"]: p for p in pers["base"]}
-            pairs = [(p, b[p["idx"]]) for p in pers[v]]
-            acc = np.array([float(p["acc75"]) - float(q["acc75"]) for p, q in pairs])
-            both = [(p, q) for p, q in pairs if p["answered"] and q["answered"]]
-            ae = np.array([p["ae_carb"] - q["ae_carb"] for p, q in both])
-            ke = np.array([p["ae_energy"] - q["ae_energy"] for p, q in both])
-            report["paired_vs_base"][v] = {"carb_acc75_diff": round(float(acc.mean()), 4), "carb_acc75_ci95": _boot(acc),
-                                           "carb_mae_diff": round(float(ae.mean()), 2), "carb_mae_ci95": _boot(ae),
-                                           "energy_mae_diff": round(float(ke.mean()), 1), "energy_mae_ci95": _boot(ke)}
-    out = RESULTS_DIR / f"nutribench_{CONFIG}_{len(items)}.json"
+    for ref in ("base", "cot"):
+        if ref not in pers:
+            continue
+        report.setdefault(f"paired_vs_{ref}", {})
+        for sname in ("A_paper_sample", "B_non_us_who"):
+            ids = {x["idx"] for x in items if subsets[sname](x)}
+            report[f"paired_vs_{ref}"][sname] = {}
+            b = {p["idx"]: p for p in pers[ref]}
+            for v in a.variants:
+                if v in ("base", ref):
+                    continue
+                pairs = [(p, b[p["idx"]]) for p in pers[v] if p["idx"] in ids]
+                acc = np.array([float(p["acc75"]) - float(q["acc75"]) for p, q in pairs])
+                both = [(p, q) for p, q in pairs if p["answered"] and q["answered"]]
+                ae = np.array([p["ae_carb"] - q["ae_carb"] for p, q in both])
+                ke = np.array([p["ae_energy"] - q["ae_energy"] for p, q in both])
+                report[f"paired_vs_{ref}"][sname][v] = {"carb_acc75_diff": round(float(acc.mean()), 4), "carb_acc75_ci95": _boot(acc),
+                                                      "carb_mae_diff": round(float(ae.mean()), 2), "carb_mae_ci95": _boot(ae),
+                                                      "energy_mae_diff": round(float(ke.mean()), 1), "energy_mae_ci95": _boot(ke)}
+    out = RESULTS_DIR / f"nutribench_{CONFIG}_{len(set_a)}_{len(set_b)}.json"
     out.write_text(json.dumps(report, ensure_ascii=False, indent=1))
-    print(f"\n写入 {out}\n")
-    print(f'{"方法":<34}{"碳水 Acc@7.5":>12}{"碳水 MAE":>10}{"热量 MAE":>10}{"热量 wMAPE":>11}{"秒":>7}{"$/条":>10}')
-    for v in a.variants:
-        s = report["results"]["all"][v]
-        print(f'{LABEL[v]:<30}{s["carb_acc75"] * 100:>11.1f}%{s["carb_mae"]:>10}{s["energy_mae"]:>10}{s["energy_wmape"]:>10}%{s["secs_avg"]:>7}{s["cost_avg"]:>10}')
-    for v, d in report["paired_vs_base"].items():
-        print(f'{v} vs base：Acc@7.5 {d["carb_acc75_diff"] * 100:+.1f} 点 (95% CI {d["carb_acc75_ci95"][0] * 100:+.1f} ~ {d["carb_acc75_ci95"][1] * 100:+.1f})，'
-              f'碳水 MAE {d["carb_mae_diff"]:+.1f} g (CI {d["carb_mae_ci95"][0]:+.1f} ~ {d["carb_mae_ci95"][1]:+.1f})')
-    for sname in ("metric", "natural", "usa", "non_usa"):
+    print(f"\n写入 {out}")
+    for sname in ("A_paper_sample", "B_non_us_who"):
+        print(f'\n== {sname} ==\n{"方法":<30}{"碳水 Acc@7.5":>12}{"碳水 MAE":>10}{"热量 MAE":>10}{"热量 wMAPE":>11}{"秒":>7}{"$/条":>10}')
+        for v in a.variants:
+            s_ = report["results"][sname][v]
+            print(f'{LABEL[v]:<26}{s_["carb_acc75"] * 100:>11.1f}%{s_["carb_mae"]:>10}{s_["energy_mae"]:>10}{s_["energy_wmape"]:>10}%{s_["secs_avg"]:>7}{s_["cost_avg"]:>10}')
+        for ref, v, d in [(ref, v, d) for ref in ("base", "cot") for v, d in report.get(f"paired_vs_{ref}", {}).get(sname, {}).items()]:
+            print(f'  {v} vs {ref}：Acc@7.5 {d["carb_acc75_diff"] * 100:+.1f} 点 (95% CI {d["carb_acc75_ci95"][0] * 100:+.1f} ~ {d["carb_acc75_ci95"][1] * 100:+.1f})，'
+                  f'碳水 MAE {d["carb_mae_diff"]:+.1f} g (CI {d["carb_mae_ci95"][0]:+.1f} ~ {d["carb_mae_ci95"][1]:+.1f})')
+    for sname in ("A_metric", "A_natural", "B_metric", "B_natural"):
         print(sname, {v: report["results"][sname][v]["carb_acc75"] for v in a.variants})
-
 
 if __name__ == "__main__":
     main()

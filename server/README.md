@@ -11,6 +11,7 @@ What sets the project apart is that **every AI technique was A/B-tested before i
 | Questions over 4 months of meal history answered exactly (30 questions) | 23% (full log in prompt) | **100%** (Text-to-SQL agent) | 11× cheaper |
 | Weekly menus satisfying all 7 constraints (12 scenarios) | 0% (one-shot) | **100%** (RAG + verify-and-revise agent) | |
 | Whole system, 90 mixed requests | 58% (always single call) | **97%** (LLM router) | 36% cheaper and 37% faster than always-agent |
+| Text meal → carbs within ±7.5 g, public **NutriBench** (ICLR 2025), 500 meals | 54.2% (direct prompt, same model) | **77.6%** (USDA retrieval + code calculator) | **+23.4 pts** (95% CI +18.2 to +28.4); paper's best reported: GPT-4o 66.8% |
 
 iOS app: [meal-sticker-ios](https://github.com/takagisa111-tech/meal-sticker-ios)
 
@@ -175,6 +176,39 @@ Raw results: `results/butler_eval.json`.
 - A weekly plan ignored "每顿不超过 500 千卡" (dishes at 535 and 572) → the per-meal cap is parsed from the user's words and enforced by the plan validator.
 
 The three remaining failures are honest misses, not harness bugs: two multi-turn edits where the model answered without calling the tool (the self-check above was extended to these patterns after this run), and one date question where the first SQL query errored before the agent recovered and answered correctly.
+
+## 4. Public benchmark: NutriBench (text meal → nutrition)
+
+The butler's own benchmark above was written by me. To check the core estimation step on data I did not write, I used **NutriBench** (UC Santa Barbara, ICLR 2025; CC BY-NC-SA 4.0): 11,857 human-verified meal descriptions built from real dietary-intake records (US WWEIA and FAO/WHO GIFT), each labelled with carbs, protein, fat and energy. The paper's headline metric is **carbohydrate Acc@7.5** (share of meals within ±7.5 g); its best reported result is GPT-4o with chain-of-thought at **66.82%**.
+
+Same model (DeepSeek), same meals, four methods. `evals/nutribench.py`, results in `results/nutribench_v1_500_300.json`:
+- **Base / CoT**: the paper's two prompting baselines.
+- **App**: the prompt the App ships today (item-by-item estimate, totals summed by code).
+- **Tool (new)**: the model only splits the meal and chooses the matching food from USDA FNDDS candidates (BM25 + dense retrieval, RRF); nutrients = grams × per-100 g values, **computed in code**, so the model never does arithmetic.
+
+**Set A: 500 random meals from the full v1 set (same mix as the paper; 94% US).**
+
+| Method | Carb Acc@7.5 | Carb MAE | Energy MAE | Energy wMAPE | Cost / meal |
+|---|---|---|---|---|---|
+| Base | 54.2% | 11.6 g | 84 kcal | 24.4% | $0.0001 |
+| CoT | 69.8% | 8.4 g | 62 kcal | 18.0% | $0.0002 |
+| App (shipped prompt) | 65.6% | 8.5 g | 64 kcal | 18.6% | $0.0007 |
+| **Tool (new)** | **77.6%** | **6.5 g** | **54 kcal** | **15.8%** | $0.0007 |
+
+Paired bootstrap (2,000 resamples): Tool vs Base **+23.4 pts** (95% CI +18.2 to +28.4); Tool vs CoT **+7.8 pts** (+3.4 to +12.0). With gram amounts the Tool reaches 86.2% (CoT 74.3%).
+
+**Set B: 300 random non-US meals (FAO/WHO GIFT only).** This is the fair test. The US labels were computed from USDA FNDDS, the same database the Tool looks values up in, so part of the Set A gain is matching the label source. Non-US labels come from other food-composition tables.
+
+| Method | Carb Acc@7.5 | Carb MAE | Energy wMAPE |
+|---|---|---|---|
+| Base | 71.7% | 8.6 g | 32.4% |
+| CoT | 77.7% | 7.8 g | 29.4% |
+| App (shipped prompt) | 75.3% | 7.6 g | 31.8% |
+| **Tool (new)** | **78.3%** | 7.7 g | **27.7%** |
+
+On independent labels the Tool still beats Base (+6.7 pts, CI +2.0 to +12.0) but **ties CoT** (+0.7 pts, CI −3.3 to +4.7).
+
+**What this says.** (1) Separating *understanding* (LLM) from *lookup and arithmetic* (database + code) is the biggest win wherever the database covers the foods. (2) Without that coverage it is only as good as careful step-by-step prompting. (3) The App's shipped prompt is tuned for Chinese home portions and is slightly *worse* than plain CoT on this English benchmark (−4.2 pts on Set A, CI −8.2 to −0.6), which argues for routing explicit-amount inputs to the Tool. Error analysis of the Tool's misses: composite dishes split into parts with a component dropped (a "roast beef sandwich" without the bread), and household measures mapped to the wrong portion weight. I did not tune prompts on this test set.
 
 ## Knowledge sources
 
