@@ -35,12 +35,19 @@ DOC = re.compile(r"〔recipe (K[0-9a-f]{5})〕(\{.*?\})〔/recipe〕", re.S)
 WEEKDAY = "一二三四五六日"
 
 
+def _calendar(d: dt.date) -> str:
+    """把「上周三」「下周一」这种相对日期直接算好给模型，模型自己数日子经常差一天。"""
+    mon = d - dt.timedelta(days=d.isoweekday() - 1)
+    week = lambda start: " ".join(f"周{WEEKDAY[i]}={(start + dt.timedelta(days=i)).strftime('%m-%d')}" for i in range(7))
+    return f"上周：{week(mon - dt.timedelta(days=7))}；本周：{week(mon)}；下周：{week(mon + dt.timedelta(days=7))}"
+
+
 def _system(ctx: Ctx, user_text: str) -> str:
     m = ctx.member()
     mem = ctx.relevant_memories(user_text)
     d = dt.date.fromisoformat(ctx.today)
     return prompts.SYSTEM.format(
-        today=ctx.today, weekday="周" + WEEKDAY[d.isoweekday() - 1], now=ctx.now,
+        today=ctx.today, weekday="周" + WEEKDAY[d.isoweekday() - 1] + "；" + _calendar(d), now=ctx.now,
         who=f'{m.get("name") or "我"}（id={m["id"]}）', today_status=ctx.today_status(),
         fridge="、".join(ctx.fridge) if ctx.fridge else "（没有登记）", members=ctx.describe_members(),
         memories="\n".join(f'- [{x.get("id", "")}] {x["text"]}' for x in mem) if mem else "（还没有）",
