@@ -139,7 +139,12 @@ enum AgentConfig {
                     d.removeObject(forKey: "agentURL")
                 }
             }
+            #if targetEnvironment(simulator)
+            // 模拟器调试：默认连 Mac 上的本地服务器（云端要口令）；用户自己改过的照用
+            return d.string(forKey: "agentURL") ?? "http://localhost:8765"
+            #else
             return d.string(forKey: "agentURL") ?? cloud
+            #endif
         }
         set { UserDefaults.standard.set(newValue.trimmingCharacters(in: .whitespacesAndNewlines), forKey: "agentURL") }
     }

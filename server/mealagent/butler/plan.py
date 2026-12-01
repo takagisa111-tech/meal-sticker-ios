@@ -22,12 +22,18 @@ def flags(r: dict) -> dict:
 
 
 def kcal_range(tb, m: dict, lo, hi) -> tuple[float, float]:
-    if lo and hi:
-        return float(lo), float(hi)
     t = float(m.get("kcal_target") or (1650 if m["kind"] == "elder" else 1900))
     if m.get("goal") == "lose":
-        return 200.0, round(t * 0.33)
-    return (200.0, 700.0) if m["kind"] == "elder" else (250.0, round(t * 0.42))
+        d_lo, d_hi = 200.0, round(t * 0.33)
+    else:
+        d_lo, d_hi = (200.0, 700.0) if m["kind"] == "elder" else (250.0, round(t * 0.42))
+    lo = float(lo) if lo else None
+    hi = float(hi) if hi else None
+    if hi and not lo:     # 只给了上限（「每顿不超过 500」）：下限跟着放低，不能把上限丢掉
+        lo = min(d_lo, round(hi * 0.5))
+    if lo and not hi:
+        hi = max(d_hi, lo + 150)
+    return (lo, hi) if lo and hi else (d_lo, d_hi)
 
 
 def validate(tb, plan: list, m: dict, days: int, lo: float, hi: float) -> list[str]:
