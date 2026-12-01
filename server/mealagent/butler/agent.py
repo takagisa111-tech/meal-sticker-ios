@@ -77,6 +77,8 @@ CLAIMS = [   # (话术, 这一轮应该出现的卡片 / 动作)
     (re.compile(r"(点|在)(一下)?(下面的?|上面的?)?卡片(上|里)?.{0,6}(确认|删除|保存|记下|看)|卡片(上|里)(点|确认)"), lambda t: bool(t.cards or t.new_drafts or t.new_docs)),
     (re.compile(r"〔(记录卡片|菜谱草稿)[^〕]*〕|卡片(已经?)?(生成|出来|更新|改好)"), lambda t: bool(t.cards or t.new_drafts or t.new_docs)),
     (re.compile(r"(好[，,]\s*|已经?|帮你)[^，。！\n]{0,8}(改成|改为|改好|更新)(?![^。\n]{0,12}[吗？?])"), lambda t: bool(t.cards or t.new_drafts or t.new_docs)),
+    # 「我再帮你改成两碗」：这一轮已经说完了，答应的事却没做 → 一定是空话（「要不要我再改？」这种问句不算）
+    (re.compile(r"(?<!要不要)(?<!需要的话)(?<!如果)我(再|这就|马上|来)(帮你)?(改|调|更新|重新估)[^。？?！\n]{0,10}(?=[。！\n]|$)"), lambda t: False),
     (re.compile(r"(已经?|帮你)(删|删除)(掉|了)"), lambda t: any(c["kind"] == "confirm" for c in t.cards)),
     (re.compile(r"提醒(已经?)?(设|定)好|(已经?|帮你)设(了|好)(一个)?提醒"), lambda t: any(a.get("kind") == "notify" for a in t.actions)),
     (re.compile(r"(已经?|帮你)(加|放)(进|到|入)(了)?购物清单"), lambda t: any(c["kind"] == "shopping" for c in t.cards)),
