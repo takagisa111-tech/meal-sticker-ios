@@ -155,7 +155,7 @@ enum AgentConfig {
 /// 去掉给 App 渲染用的标记：[[R012]]、〔…〕
 func cleanAgentText(_ s: String) -> String {
     var t = s.replacingOccurrences(of: #"\s?\[\[[A-Z]{1,2}\d{1,3}[a-z]?\]\]"#, with: "", options: .regularExpression)
-    t = t.replacingOccurrences(of: #"\s?\[\[[A-Za-z0-9]+\]\]"#, with: "", options: .regularExpression)
+    t = t.replacingOccurrences(of: #"\s?\[\[[^\]]{0,12}\]\]"#, with: "", options: .regularExpression)
     t = t.replacingOccurrences(of: #"〔[^〕]*〕"#, with: "", options: .regularExpression)
     return t.trimmingCharacters(in: .whitespacesAndNewlines)
 }

@@ -23,7 +23,7 @@ for (let n = 14; n >= 1; n--) PATTERN.forEach((d, i) => {
 });
 // 设计好的「热量最高的一天」
 records.push({ id: "big", member: "me", date: "2026-11-25", slot: "dinner", time: "19:30", title: "麻辣火锅", kcal: 1650, protein: 60, carbs: 120, fat: 95, fiber: 6,
-  cuisine: "川菜", flags: ["spicy", "fatty", "high_salt"], foods: [{ name: "肥牛", grams: 250, group: "meat" }, { name: "毛肚", grams: 150, group: "meat" }], source: "photo", shop: "海底捞" });
+  cuisine: "川菜", flags: ["spicy", "fatty", "high_salt"], foods: [{ name: "肥牛", grams: 250, group: "meat" }, { name: "毛肚", grams: 150, group: "meat" }], source: "photo", shop: "" });
 records.push({ id: "a1", member: "me", date: TODAY, slot: "breakfast", time: "08:05", title: "全麦三明治", kcal: 380, protein: 18, carbs: 45, fat: 12, fiber: 6, cuisine: "西式",
   foods: [{ name: "全麦面包", grams: 80, group: "whole_grain" }, { name: "鸡蛋", grams: 50, group: "egg" }], source: "photo" });
 records.push({ id: "a3", member: "me", date: TODAY, slot: "snack", time: "15:40", title: "珍珠奶茶", kcal: 420, protein: 3, carbs: 70, fat: 14, fiber: 0, flags: ["sugary"],
