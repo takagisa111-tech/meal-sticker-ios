@@ -190,7 +190,8 @@ class Turn:
             d = prev[-1]   # 用户只回了「b」：是在回答上一张卡片，不是新的一餐
             if (d.get("question") or {}).get("options"):
                 return self.refine_meal(d["id"], last)
-            return {"error": f"用户只回了「{last}」，但上一张记录卡片没有选项。不要重新估算，直接问用户「{last}」指的是什么。"}
+            return {"ok": False, "need_clarification": True,
+                    "note": f"用户只回了「{last}」，但上一张记录卡片没有选项。不要重新估算，直接问用户「{last}」指的是什么。"}
         mem = self.ctx.relevant_memories(description, k=12)
         sim = self.ctx.similar_records(description, m["id"])
         mem_t = ("\n用户告诉过你的事：\n" + "\n".join("- " + x["text"] for x in mem) + "\n") if mem else ""
@@ -563,7 +564,7 @@ class Turn:
             n = _norm(x)
             if not n or n in TOOLS or any(n.endswith(t) for t in TOOLS):
                 continue
-            if n in fridge:
+            if any(f and (f in n or n in f) for f in fridge):   # 「大番茄」「西红柿2个」也算冰箱里有
                 have.append(n)
             elif n in PANTRY or n.endswith("水"):
                 maybe.append(n)

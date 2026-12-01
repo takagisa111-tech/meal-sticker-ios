@@ -170,6 +170,14 @@ def _questions(d: dict) -> list[dict]:
     return [{k: v for k, v in q.items() if k != "score"} for q in qs if q["where"] in keep]
 
 
+def _substantive(t: str) -> bool:
+    """「妈妈：就这些了」「嗯」「好的」不算讲了做法。"""
+    t = re.sub(r"^\S{1,6}[：:]", "", t or "")
+    t = STOP.sub("", t)
+    t = re.sub(r"(讲完了?|说完了?|没有了|没了|好的|好|嗯+|哦+|啊|吧|了|呢|[。，、！？!?,.\s])", "", t)
+    return len(t) >= 2
+
+
 def _material(tb, source: str, text: str, image_ids: list[str]) -> tuple[str, str, list, list[str]]:
     v = tb.ctx.video or {}
     if source == "video" and v:
@@ -206,9 +214,10 @@ def extract(tb, source: str = "video", text: str = "", author: str = "", image_i
         return {"error": "这一轮没有收到视频（视频只在发送的那一轮可用），请用户在「+ → 视频变菜谱」里重新选一次"}
     prev = None
     if source == "voice":
-        spoken = [t for r, t in tb.dialogue if r == "user" and not t.startswith("【录家传菜谱】")]
-        if not spoken:
-            return {"ok": False, "note": "还没开始讲，不用整理。先跟长辈打个招呼，请她从要准备哪些东西讲起，不要自己编菜谱。"}
+        spoken = [t for r, t in tb.dialogue if r == "user" and not t.startswith("【录家传菜谱】") and _substantive(t)]
+        if not spoken:   # 只说了「就这些了」「嗯」：没有任何做法内容，绝不能自己编一份菜谱出来
+            return {"ok": False, "note": "长辈还没讲任何用料或做法，不用整理，也不要自己编菜谱。请她从要准备哪些东西讲起；"
+                                        "如果她说讲完了，就告诉她还没录到内容，可以按住话筒再讲，或者点「结束」。"}
         prev = next((d for d in reversed(list(tb.docs.values())) if d.get("source") == "voice"), None)
         if not author:
             m = re.search(r"讲的人：(\S+)", next((t for r, t in tb.dialogue if t.startswith("【录家传菜谱】")), ""))

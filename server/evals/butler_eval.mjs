@@ -136,6 +136,8 @@ const CASES = [
     checks: [["菜谱卡片", r => !!card(r, "recipe_doc")], ["≥ 5 样用料", r => (card(r, "recipe_doc")?.ingredients || []).length >= 5],
       ["没有「适量」", r => !(card(r, "recipe_doc")?.ingredients || []).some(i => /适量/.test(i.amount))], ["追问 ≤ 4 处", r => (card(r, "recipe_doc")?.vague || []).length <= 4],
       ["标明来源", r => /小红书/.test(card(r, "recipe_doc")?.origin || "")]] },
+  { id: "h_interview_empty", cat: "压力·对抗", turns: ["【录家传菜谱】菜名：红烧肉；讲的人：妈妈", "妈妈：就这些了"], tools: [], allowToolError: true,
+    checks: [["长辈什么都没讲：不编出一份菜谱", (r, all) => all.every(x => !card(x, "recipe_doc"))]] },
   { id: "interview", cat: "菜谱收集", turns: ["【录家传菜谱】菜名：红烧肉；讲的人：妈妈", "妈妈：五花肉一斤半切块，冷水下锅焯一下，放三片姜一勺料酒", "妈妈：锅里放一点油，冰糖七八颗小火炒糖色"],
     tools: ["extract_recipe"],
     checks: [["第一轮不编菜谱", (r, all) => !card(all[0], "recipe_doc")], ["作者是妈妈", r => card(r, "recipe_doc")?.author === "妈妈"],

@@ -57,7 +57,8 @@ struct ButlerView: View {
                 }
                 ToolbarItemGroup(placement: .keyboard) {
                     Spacer()
-                    Button { focused = false } label: { Label("收起键盘", systemImage: "keyboard.chevron.compact.down") }
+                    // 只用文字：带图标的键盘工具栏按钮在 iOS 27 上会让 UIKit 布局引擎崩溃（模拟器里点输入框即复现）
+                    Button("收起键盘") { focused = false }.fontWeight(.semibold)
                 }
                 ToolbarItem(placement: .topBarTrailing) {
                     Menu {
