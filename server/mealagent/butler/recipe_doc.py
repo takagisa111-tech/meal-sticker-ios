@@ -170,6 +170,13 @@ def _questions(d: dict) -> list[dict]:
     return [{k: v for k, v in q.items() if k != "score"} for q in qs if q["where"] in keep]
 
 
+def _interview(tb) -> list:
+    """只看这一次采访：从最后一个「【录家传菜谱】」开始的对话（之前聊的记饭、排菜单不算长辈讲的内容）。"""
+    d = list(tb.dialogue)
+    i = max((k for k, (r, t) in enumerate(d) if r == "user" and t.startswith("【录家传菜谱】")), default=0)
+    return d[i:]
+
+
 def _substantive(t: str) -> bool:
     """「妈妈：就这些了」「嗯」「好的」不算讲了做法。"""
     t = re.sub(r"^\S{1,6}[：:]", "", t or "")
@@ -198,7 +205,7 @@ def _material(tb, source: str, text: str, image_ids: list[str]) -> tuple[str, st
             (f"\n文案 / 用户补充：{note[:1500]}" if note else ""), [tb.ctx.images[i] for i in ids], ids
     # 口述：整段采访对话（管家的问题 + 长辈的回答，「一个小时左右吧」要结合问题才知道说的是什么）
     talk = []
-    for role, t in tb.dialogue[-40:]:
+    for role, t in _interview(tb)[-40:]:
         t = re.sub(r"〔[^〕]*〕", "", t).strip()
         if t:
             talk.append(("问：" if role == "assistant" else "答：") + t[:400])
@@ -214,13 +221,15 @@ def extract(tb, source: str = "video", text: str = "", author: str = "", image_i
         return {"error": "这一轮没有收到视频（视频只在发送的那一轮可用），请用户在「+ → 视频变菜谱」里重新选一次"}
     prev = None
     if source == "voice":
-        spoken = [t for r, t in tb.dialogue if r == "user" and not t.startswith("【录家传菜谱】") and _substantive(t)]
+        talk = _interview(tb)
+        spoken = [t for r, t in talk if r == "user" and not t.startswith("【录家传菜谱】") and _substantive(t)]
         if not spoken:   # 只说了「就这些了」「嗯」：没有任何做法内容，绝不能自己编一份菜谱出来
             return {"ok": False, "note": "长辈还没讲任何用料或做法，不用整理，也不要自己编菜谱。请她从要准备哪些东西讲起；"
                                         "如果她说讲完了，就告诉她还没录到内容，可以按住话筒再讲，或者点「结束」。"}
-        prev = next((d for d in reversed(list(tb.docs.values())) if d.get("source") == "voice"), None)
+        mine = set(re.findall(r"〔菜谱草稿 (K[0-9a-f]{5})〕", " ".join(t for r, t in talk if r == "assistant")))
+        prev = next((d for d in reversed(list(tb.docs.values())) if d.get("source") == "voice" and d.get("id") in mine), None)
         if not author:
-            m = re.search(r"讲的人：(\S+)", next((t for r, t in tb.dialogue if t.startswith("【录家传菜谱】")), ""))
+            m = re.search(r"讲的人：(\S+)", next((t for r, t in talk if t.startswith("【录家传菜谱】")), ""))
             author = m.group(1) if m else ""
     desc, material, images, frames = _material(tb, source, text, image_ids or [])
     tb.emit({"type": "note", "text": {"video": f"读了配音、字幕和 {len(frames)} 张关键帧", "photo": "读图片里的菜谱",

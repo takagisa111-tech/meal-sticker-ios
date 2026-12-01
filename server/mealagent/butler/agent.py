@@ -192,8 +192,11 @@ def run(body: dict) -> Iterator[dict]:
             ev["step"] = current["step"]
         q.put(ev)
 
-    interview = any(m["role"] == "user" and m["content"].startswith("【录家传菜谱】") for m in hist) \
-        and not hist[-1]["content"].startswith("【录家传菜谱】")
+    # 采访中：最近一次「【录家传菜谱】…讲的人：妈妈」之后，用户这句是「妈妈：…」（采访页发的格式）。
+    # 采访结束回到普通聊天（「午饭吃了…」）就不再强制整理菜谱
+    marker = next((m["content"] for m in reversed(hist) if m["role"] == "user" and m["content"].startswith("【录家传菜谱】")), "")
+    who = (re.search(r"讲的人：(\S+)", marker) or [None, ""])[1] if marker else ""
+    interview = bool(who) and hist[-1]["content"].startswith(who + "：")
     turn = Turn(ctx, stats, emit, {k: v for k, v in prior.items() if k.startswith("D")},
                 {k: v for k, v in prior.items() if k.startswith("K")}, [m["content"] for m in hist if m["role"] == "user"],
                 [(m["role"], m["content"]) for m in hist])
