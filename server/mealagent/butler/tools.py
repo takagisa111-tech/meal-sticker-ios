@@ -70,6 +70,8 @@ def _clean_food(f: dict, pet: bool) -> dict | None:
     return out
 
 
+CORRECTION = re.compile(r"^(其实|不对|不是|应该是|搞错|错了|说错|改一下)|其实是|改成|没喝|没吃完|只吃了|剩了|[小大半]碗的")
+NEW_MEAL = re.compile(r"[早午晚]饭|[早午晚]餐|夜宵|加餐|又吃|还吃了|再来|另外")
 OPTION = re.compile(r"^(?:选)?\s*(?:([a-dA-D])|([1-4])|第\s*([一二三四1-4])\s*个?)\s*[.。!！]?$")
 
 
@@ -205,6 +207,10 @@ class Turn:
                 return self.refine_meal(d["id"], last)
             return {"ok": False, "need_clarification": True,
                     "note": f"用户只回了「{last}」，但上一张记录卡片没有选项。不要重新估算，直接问用户「{last}」指的是什么。"}
+        if prev and CORRECTION.search(last) and not NEW_MEAL.search(last):
+            # 「其实是小碗的，汤没喝」是在改上一张卡片：重新估一张新卡会留下两张草稿，而且份量信息丢了
+            return self.refine_meal(prev[-1]["id"], last,
+                                    member_id=member_id if member_id and member_id != prev[-1]["member_id"] else None)
         mem = self.ctx.relevant_memories(description, k=12)
         sim = self.ctx.similar_records(description, m["id"])
         mem_t = ("\n用户告诉过你的事：\n" + "\n".join("- " + x["text"] for x in mem) + "\n") if mem else ""
@@ -277,6 +283,11 @@ class Turn:
             or (list(self.drafts.values())[-1] if self.drafts else None)
         if not d:
             return {"error": "找不到这张记录卡片，请用 estimate_meal 重新估算"}
+        saved = next((x for x in self.ctx.records if x.get("date") == d["date"] and x.get("title") == d["title"]
+                      and abs(_num(x.get("kcal")) - _num(d.get("kcal"))) < 1), None)
+        if saved:    # 卡片已经记下了：再出一张新草稿，用户一点又会多记一顿
+            return {"ok": False, "already_saved": True, "record_id": saved.get("id"),
+                    "note": f"这张卡片用户已经记下了（记录 id={saved.get('id')}）。要改就用 edit_meal 改这条记录（比如 portion），不要再出新卡片。"}
         prev = {"title": d["title"], "foods": d["foods"], **{k: d[k] for k in KEYS}, "doubts": []}
         q = d.get("question") or {}
         opts = [str(o) for o in q.get("options") or []]
