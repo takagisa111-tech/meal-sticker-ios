@@ -281,6 +281,8 @@ def run(body: dict) -> Iterator[dict]:
         name = type(e).__name__
         if name == "AuthenticationError":
             msg = "DeepSeek API Key 不对或已失效，去「设置 → DeepSeek AI 识别」里检查一下"
+        elif getattr(e, "status_code", None) == 402 or "Insufficient Balance" in str(e):
+            msg = "DeepSeek 账户余额用完了，去 platform.deepseek.com 充值后就能继续用"
         elif name in ("RateLimitError",):
             msg = "DeepSeek 余额不足或请求太频繁，稍后再试"
         elif name in ("APIConnectionError", "APITimeoutError"):

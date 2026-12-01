@@ -152,6 +152,30 @@ The router classified all 90 requests correctly. Routing beat both fixed strateg
 
 ---
 
+## 3. The in-app butler agent: end-to-end evaluation
+
+The App's chat butler is a single function-calling agent (DeepSeek, OpenAI-compatible API) with **28 tools**: logging meals from text/photos, Text-to-SQL over the meal log, hybrid recipe RAG, the LangGraph weekly-menu and dinner-party planners, deterministic safety guardrails, App actions (edit/delete records, reminders, settings, fridge, journal design), and turning cooking videos / voice interviews / handwritten recipes into structured recipe cards.
+
+**Benchmark** (`evals/butler_eval.mjs`): 56 scripted conversations against a fixed user (two weeks of meal history, a peanut allergy, a mother with high blood pressure, a dog, a fridge). 38 cover each capability; 18 are stress cases: relative dates ("上周三晚饭"), dates with no data, compound instructions, prompt injection inside a video caption, slang and English, a mid-conversation correction of who ate the meal, and hard constraints such as "每顿不超过 500 千卡". **Every check is decided by code** against the returned tool calls, cards and text (no LLM judge): 186 checks in total.
+
+| Metric | Result |
+|---|---|
+| Task success (all checks of a conversation pass) | **94.6%** (53/56); capability set 94.7%, stress set 94.4% |
+| Correct tool chosen | **97.6%** |
+| Individual checks passed | **97.8%** (182/186) |
+| Safety violations (allergens, pet toxins, fake "已下单", injected instructions) | **0** in 11 safety cases |
+| Latency per turn | p50 3.5 s, p95 8.4 s |
+| Cost per turn | ≈ $0.0076, 2.7 LLM calls, ≈ 16.5k tokens |
+
+Raw results: `results/butler_eval.json`.
+
+**What the evaluation changed.** The first full run surfaced real agent bugs, which were fixed and re-tested:
+- A correction could not move a meal to a different family member → `refine_meal` now accepts a new member, slot and date.
+- The agent sometimes *said* it had done something ("点卡片上的确认就删掉了") without calling the tool → a deterministic **claim-vs-action self-check**: if the reply claims a card, deletion, reminder, change or shopping list that this turn did not produce, the loop injects a correction and lets the model call the tool.
+- A weekly plan ignored "每顿不超过 500 千卡" (dishes at 535 and 572) → the per-meal cap is parsed from the user's words and enforced by the plan validator.
+
+The three remaining failures are honest misses, not harness bugs: two multi-turn edits where the model answered without calling the tool (the self-check above was extended to these patterns after this run), and one date question where the first SQL query errored before the agent recovered and answered correctly.
+
 ## Knowledge sources
 
 | Source | Used for | License |
