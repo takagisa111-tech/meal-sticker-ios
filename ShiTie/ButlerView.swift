@@ -784,7 +784,7 @@ struct PlanCard: View {
     var body: some View {
         CardBox {
             HStack {
-                Text("🗓️ \(card["rows"].arr.count) 天晚饭" + (card["member"].str.isEmpty ? "" : " · " + card["member"].str))
+                Text("🗓️ \(card["rows"].arr.count) 天\(card["meal"].str.isEmpty ? "晚饭" : card["meal"].str)" + (card["member"].str.isEmpty ? "" : " · " + card["member"].str))
                     .font(.system(size: 16, weight: .semibold)).foregroundStyle(Color.ink)
                 Spacer()
                 Pill(text: card["passed"].bool ? "✓ 全部通过 · 校验 \(card["rounds"].int) 次" : "有 \(card["violations"].arr.count) 处没满足",

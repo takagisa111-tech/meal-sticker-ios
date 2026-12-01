@@ -442,7 +442,7 @@ class Turn:
 
     # ================= 一周菜单（内层 agent）=================
     def plan_week(self, days: int = 7, member_id: str | None = None, requirements: str = "", kcal_min: float | None = None,
-                  kcal_max: float | None = None, start_date: str | None = None):
+                  kcal_max: float | None = None, start_date: str | None = None, meal: str = "dinner"):
         from .plan import run_plan
         self.plan_start = start_date or ""
         m = self.ctx.member(member_id)
@@ -453,6 +453,7 @@ class Turn:
             kcal_max = cap
             if not kcal_min or float(kcal_min) >= cap:
                 kcal_min = min(200, round(cap * 0.5))
+        self.plan_meal = "lunch" if meal == "lunch" else "dinner"
         res = run_plan(self, m, max(2, min(int(days or 7), 7)), requirements, kcal_min, kcal_max)
         return res
 
@@ -732,9 +733,10 @@ SCHEMAS = [
        {"query": {**S, "description": "想吃什么，如「下饭 快手 鸡肉」"}, "must_use": {**A, "description": "必须用上的食材"}, "avoid": A,
         "max_kcal": N, "max_difficulty": {**I, "description": "1–5 星"}, "member_id": MID, "k": I}, ["query"]),
     _f("get_recipe", "取一道菜谱的完整用量和做法步骤。", {"recipe_id": S}, ["recipe_id"]),
-    _f("plan_week", "给一位家庭成员排 N 天（默认 7 天）晚饭菜单：内部会检索菜谱，并用程序检查热量、不重复、鱼和蔬菜次数、过敏忌口、工作日难度、优先用冰箱食材，全部通过才返回。",
+    _f("plan_week", "给一位家庭成员排 N 天（默认 7 天）午饭或晚饭菜单（meal，默认晚饭）：内部会检索菜谱，并用程序检查热量、不重复、鱼和蔬菜次数、过敏忌口、工作日难度、优先用冰箱食材，全部通过才返回。",
        {"days": I, "member_id": MID, "requirements": {**S, "description": "用户额外的要求"}, "kcal_min": N, "kcal_max": N,
-        "start_date": {**S, "description": "第一天 YYYY-MM-DD（用户说「下周一到周五」就填下周一、days=5）；不填从明天开始"}}),
+        "start_date": {**S, "description": "第一天 YYYY-MM-DD（用户说「下周一到周五」就填下周一、days=5）；不填从明天开始"},
+        "meal": {"type": "string", "enum": ["lunch", "dinner"], "description": "排午饭还是晚饭，默认晚饭"}}),
     _f("extract_recipe", "把做菜视频（手机已转写好配音、字幕并截了关键帧）、手写 / 印刷菜谱照片、或家人口述的做法整理成一份结构化菜谱卡片（步骤配视频截图）。程序会找出「适量」「炖烂」这类说不清的地方。",
        {"source": {"type": "string", "enum": ["video", "photo", "voice"]}, "text": {**S, "description": "用户的补充说明；口述时写这道菜叫什么、谁讲的"},
         "author": {**S, "description": "谁的菜谱，如「妈妈」「外婆」"}, "image_ids": A}, ["source"]),

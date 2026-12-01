@@ -137,7 +137,8 @@ def run_plan(tb, m: dict, days: int, requirements: str, lo, hi) -> dict:
 
     who = f'{m.get("name") or "用户"}（{ {"me": "成年人", "elder": "老人"}.get(m["kind"], "成年人") }' + \
           (f'，忌口/过敏：{m["avoid"]}' if m.get("avoid") else "") + "）"
-    task = (f"请给{who}排 {days} 天晚饭（从 {dates[0].isoformat()} 周{WEEKDAY[dates[0].isoweekday() - 1]} 开始），每天一道主菜，可以再配一道素菜（side_id），全部来自菜谱库。要求：\n"
+    meal_cn = "午饭" if getattr(tb, "plan_meal", "dinner") == "lunch" else "晚饭"
+    task = (f"请给{who}排 {days} 天{meal_cn}（从 {dates[0].isoformat()} 周{WEEKDAY[dates[0].isoweekday() - 1]} 开始），每天一道主菜，可以再配一道素菜（side_id），全部来自菜谱库。要求：\n"
             f"1. 不重复；2. 每顿（主菜+配菜合计）{lo:.0f}–{hi:.0f} 千卡；3. 鱼/水产和蔬菜要够（validate_plan 会告诉你具体数量）；"
             f"4. 工作日难度 ≤3 星；5. 不要最近 3 天吃过的菜" + (f"；6. 前两天优先用上冰箱里的：{'、'.join(tb.ctx.fridge[:12])}" if tb.ctx.fridge else "") +
             (f"\n用户的额外要求：{requirements}" if requirements else "") +
@@ -164,7 +165,7 @@ def run_plan(tb, m: dict, days: int, requirements: str, lo, hi) -> dict:
             _, need = tb._fridge_split(x)
             buy += [y for y in need if y not in buy]
     checks = [f"每顿 {lo:.0f}–{hi:.0f} kcal", "不重复", "鱼和蔬菜次数", "过敏 / 忌口", "工作日 ≤3 星"] + (["用上冰箱食材"] if tb.ctx.fridge else [])
-    tb.cards.append({"kind": "plan", "member": m.get("name") or "", "rows": rows, "passed": not v, "violations": v, "checks": checks,
+    tb.cards.append({"kind": "plan", "member": m.get("name") or "", "meal": meal_cn, "rows": rows, "passed": not v, "violations": v, "checks": checks,
                      "rounds": rounds["validate"], "shopping": buy[:30], "notes": out.get("notes", ""),
                      "details": {rid: tb.recipe_card(rid) for x in rows for rid in (x["recipe_id"], x["side_id"]) if rid}})
     summary = f'{len(rows)} 天 · 校验 {rounds["validate"]} 次 · ' + ("全部通过" if not v else f"仍有 {len(v)} 处不满足")

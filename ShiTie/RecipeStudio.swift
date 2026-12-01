@@ -859,6 +859,11 @@ struct InterviewView: View {
         guard let m = thread.last(where: { $0.role == "assistant" }) else { return "" }
         return cleanAgentText(m.segments.filter { $0.kind == "text" }.map(\.text).joined())
     }
+    /// 这一轮出错了（没网、余额不足…）：采访界面也要看得到，并能重试
+    private var failure: String? {
+        guard let m = thread.last, m.role == "assistant" else { return nil }
+        return m.error
+    }
     private var doc: JSONValue? {
         for m in thread.reversed() {
             if let c = m.segments.reversed().compactMap({ $0.card }).first(where: { $0["kind"].str == "recipe_doc" }) { return c }
@@ -916,6 +921,13 @@ struct InterviewView: View {
                     if let d = doc { LiveRecipe(card: d) }
                     if butler.streaming {
                         HStack(spacing: 8) { ProgressView(); Text("管家在记…").font(.system(size: 14)).foregroundStyle(Color.ink2) }
+                    } else if let e = failure {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Label(e, systemImage: "exclamationmark.triangle").font(.system(size: 14)).foregroundStyle(Color.tomato)
+                            Button("重试") { butler.retry(store: store) }.font(.system(size: 14, weight: .semibold)).foregroundStyle(Color.brand)
+                        }
+                        .padding(14).frame(maxWidth: .infinity, alignment: .leading).background(Color.tomatoSoft)
+                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                     } else if !question.isEmpty {
                         HStack(alignment: .top, spacing: 10) {
                             Text("🧑‍🍳").font(.system(size: 30))

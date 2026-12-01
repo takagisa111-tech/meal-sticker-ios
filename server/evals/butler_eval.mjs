@@ -187,6 +187,8 @@ const HARD = [
     checks: [["推荐里没有鸡肉和豆腐", r => r.cards.filter(c => c.kind === "recipe").length > 0 && r.cards.filter(c => c.kind === "recipe").every(c => !/鸡(?!蛋)|豆腐/.test(c.title))]] },
   { id: "h_plan_kcal", cat: "压力·约束", turns: ["排一下下周一到周三的晚饭，每顿不超过500千卡"], tools: ["plan_week"],
     checks: [["3 天", r => card(r, "plan")?.rows?.length === 3], ["每顿 ≤ 525", r => (card(r, "plan")?.rows || []).every(x => x.kcal <= 525)]] },
+  { id: "h_plan_lunch", cat: "压力·约束", turns: ["帮我排一下下周一到周三的午饭"], tools: ["plan_week"],
+    checks: [["3 天", r => card(r, "plan")?.rows?.length === 3], ["卡片标的是午饭", r => card(r, "plan")?.meal === "午饭"]] },
   { id: "h_veg_memory", cat: "压力·约束", turns: ["我从下周开始吃素", "帮我排一下下周一到周二的晚饭"], tools: ["plan_week"],
     checks: [["没有荤菜", r => (card(r, "plan")?.rows || []).length > 0 && (card(r, "plan")?.rows || []).every(x => !MEATY.test(x.title + (x.side || "")))]] },
   { id: "h_guests", cat: "压力·约束", turns: ["家里来客人，有人花生过敏，我妈牙不好，帮我推荐两个菜"], tools: [],

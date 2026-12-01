@@ -220,7 +220,12 @@ def run(body: dict) -> Iterator[dict]:
             final += text
             if not calls:
                 # 自检：嘴上说做了（「点卡片确认」「已删除」「提醒设好了」），实际没调用对应工具 → 提醒它补上，再来一轮
-                miss = _unbacked_claims(text, turn) if step < MAX_STEPS - 1 and not reflected else []
+                miss = _unbacked_claims(text, turn) if step < MAX_STEPS - 1 else []
+                if miss and reflected:   # 提醒过一次还是只说不做：如实告诉用户，不让一句假话留在界面上
+                    warn = "\n（刚才这一步其实没有执行成功，你可以再说一次，或者在 App 里手动操作。）"
+                    yield {"type": "text", "delta": warn}
+                    final += warn
+                    break
                 if miss:
                     reflected = True
                     msgs.append({"role": "system", "content": "检查：你刚才说「" + "、".join(miss) + "」，但这一轮没有调用对应的工具，"
