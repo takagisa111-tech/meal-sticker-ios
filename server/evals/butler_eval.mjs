@@ -144,8 +144,12 @@ const CASES = [
   // —— 多轮上下文 ——
   { id: "ctx_refine", cat: "多轮上下文", turns: ["晚饭吃了一大碗牛肉面", "其实是小碗的，汤没喝"], tools: ["refine_meal"],
     checks: [["替换的是上一张卡片", (r, all) => { const a = card(all[0], "meal"), b = card(r, "meal"); return !!a && !!b && (b.id === a.id || b.replaces === a.id); }], ["热量变少", (r, all) => (card(r, "meal")?.kcal || 1e9) < (card(all[0], "meal")?.kcal || 0)]] },
-  { id: "ctx_option", cat: "多轮上下文", turns: ["晚饭吃了一份炒饭", "b"], tools: ["refine_meal"],
-    checks: [["把单个字母当成选项答案", r => !!card(r, "meal")]] },
+  { id: "ctx_option", cat: "多轮上下文", turns: ["晚饭吃了一份炒饭", "b"], tools: [],
+    checks: [["单个字母：有选项就当答案改原卡片，没选项就问清楚，不重复建卡", (r, all) => {
+      const first = card(all[0], "meal"), next = card(r, "meal");
+      if (first?.question?.options?.length) return !!next && next.replaces === first.id;
+      return !next || next.replaces === first?.id;
+    }]] },
   { id: "ctx_memory", cat: "多轮上下文", turns: ["我家一碗米饭大概150克", "晚饭吃了两碗米饭和一份青椒肉丝"], tools: ["estimate_meal"],
     checks: [["米饭按 2×150 克算（250–350）", r => { const f = (card(r, "meal")?.foods || []).find(x => /米饭/.test(x.name)); return f && f.grams >= 250 && f.grams <= 350; }]] },
   { id: "ctx_recipe", cat: "多轮上下文", turns: [{ content: "把这个视频做成菜谱", video: VIDEO }, "油一汤勺", "今天我吃了多少热量了？", "刚才那个鸡翅，生抽改成一勺"],

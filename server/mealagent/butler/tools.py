@@ -70,6 +70,23 @@ def _clean_food(f: dict, pet: bool) -> dict | None:
     return out
 
 
+OPTION = re.compile(r"^(?:选)?\s*(?:([a-dA-D])|([1-4])|第\s*([一二三四1-4])\s*个?)\s*[.。!！]?$")
+
+
+def _option_index(text: str, n: int) -> int | None:
+    """「b」「B」「2」「第二个」「选C」→ 选项下标；不是这种短回答就返回 None。"""
+    m = OPTION.match((text or "").strip())
+    if not m or n <= 0:
+        return None
+    if m.group(1):
+        i = ord(m.group(1).lower()) - ord("a")
+    elif m.group(2):
+        i = int(m.group(2)) - 1
+    else:
+        i = "一二三四".index(m.group(3)) if m.group(3) in "一二三四" else int(m.group(3)) - 1
+    return i if 0 <= i < n else None
+
+
 KCAL_CAP = re.compile(r"(?:不超过|不要超过|别超过|低于|少于|最多|控制在)\s*(\d{3,4})\s*(?:千卡|kcal|大卡|卡)|(\d{3,4})\s*(?:千卡|kcal|大卡|卡)\s*(?:以内|以下|之内)")
 
 
@@ -167,6 +184,13 @@ class Turn:
                 for k in KEYS:
                     d[k] = round(_num(src.get(k)), 1)
                 return self._for_model(d)
+        last = (self.history_user[-1] if self.history_user else "").strip()
+        prev = [d for k, d in self.drafts.items() if k not in self.new_drafts]
+        if prev and _option_index(last, 4) is not None and not copy_of:
+            d = prev[-1]   # 用户只回了「b」：是在回答上一张卡片，不是新的一餐
+            if (d.get("question") or {}).get("options"):
+                return self.refine_meal(d["id"], last)
+            return {"error": f"用户只回了「{last}」，但上一张记录卡片没有选项。不要重新估算，直接问用户「{last}」指的是什么。"}
         mem = self.ctx.relevant_memories(description, k=12)
         sim = self.ctx.similar_records(description, m["id"])
         mem_t = ("\n用户告诉过你的事：\n" + "\n".join("- " + x["text"] for x in mem) + "\n") if mem else ""
@@ -240,7 +264,12 @@ class Turn:
         if not d:
             return {"error": "找不到这张记录卡片，请用 estimate_meal 重新估算"}
         prev = {"title": d["title"], "foods": d["foods"], **{k: d[k] for k in KEYS}, "doubts": []}
-        qa = f'问：{(d.get("question") or {}).get("question", "补充信息")}\n答：{answer}'
+        q = d.get("question") or {}
+        opts = [str(o) for o in q.get("options") or []]
+        pick = _option_index(answer, len(opts))
+        if pick is not None:   # 用户只打了「b」「2」「第二个」：换成选项原文
+            answer = opts[pick]
+        qa = f'问：{q.get("question", "补充信息")}' + (f'（选项：{" / ".join(opts)}）' if opts else "") + f'\n答：{answer}'
         r = chat_json(agent_zh.REFINE_V2.format(prev=json.dumps(prev, ensure_ascii=False), qa=qa), stats=self.stats,
                       system=agent_zh.SYSTEM, json_mode=True, temperature=0.2)
         for k in ("emoji", "cuisine", "methods", "flags", "comment"):
