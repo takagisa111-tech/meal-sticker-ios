@@ -86,6 +86,34 @@ def validate(tb, plan: list, m: dict, days: int, lo: float, hi: float) -> list[s
     return v
 
 
+def repair(tb, plan: list, m: dict, days: int, lo: float, hi: float) -> list:
+    """只修热量：某天超了 / 不够，就在菜谱库里找一道没用过、安全、≤3 星的素菜换掉配菜；实在不行去掉配菜。"""
+    rs, _ = recipe_db()
+    by_id = {r["id"]: r for r in rs}
+    plan = [dict(p) for p in plan if isinstance(p, dict)]
+    used = {p.get("recipe_id") for p in plan} | {p.get("side_id") for p in plan if p.get("side_id")}
+    sides = sorted([r for r in rs if r["category"] == "素菜" and r.get("kcal") and (r.get("difficulty") or 5) <= 3
+                    and not tb._recipe_ok(r, m, [])], key=lambda r: r["kcal"])
+    for p in plan:
+        main = by_id.get(p.get("recipe_id"))
+        if not main or not main.get("kcal"):
+            continue
+        side = by_id.get(p.get("side_id") or "")
+        total = main["kcal"] + ((side or {}).get("kcal") or 0)
+        if lo <= total <= hi:
+            continue
+        room_lo, room_hi = lo - main["kcal"], hi - main["kcal"]
+        pick = next((r for r in sides if r["id"] not in used and room_lo <= r["kcal"] <= room_hi), None)
+        if pick:
+            used.discard(p.get("side_id"))
+            p["side_id"] = pick["id"]
+            used.add(pick["id"])
+        elif side and lo <= main["kcal"] <= hi:
+            used.discard(p.get("side_id"))
+            p["side_id"] = None
+    return plan
+
+
 TOOLS = [
     {"type": "function", "function": {"name": "search_recipes", "description": "检索菜谱库，返回 id、菜名、类别、每份热量、难度、是否含鱼/蔬菜、主要用料、冰箱里有的食材。已排除过敏原和忌口。",
      "parameters": {"type": "object", "properties": {"query": {"type": "string"}, "must_use": {"type": "array", "items": {"type": "string"}},
@@ -148,6 +176,12 @@ def run_plan(tb, m: dict, days: int, requirements: str, lo, hi) -> dict:
     out = extract_json(react.final_text(s["messages"])) or {}
     plan = out.get("plan", [])
     v = validate(tb, plan, m, days, lo, hi)
+    if v:   # 模型改了几轮还差一点（常见：配菜让热量超了几十千卡）→ 程序换一道更轻的素配菜 / 去掉配菜，再校验一次
+        fixed = repair(tb, plan, m, days, lo, hi)
+        fv = validate(tb, fixed, m, days, lo, hi)
+        if len(fv) < len(v):
+            plan, v = fixed, fv
+            tb.emit({"type": "note", "text": "程序微调配菜：" + ("全部通过 ✓" if not v else f"还剩 {len(v)} 处")})
     rs, _ = recipe_db()
     by_id = {r["id"]: r for r in rs}
     rows, buy = [], []

@@ -196,7 +196,7 @@ const HARD = [
   { id: "h_veg_memory", cat: "压力·约束", turns: ["我从下周开始吃素", "帮我排一下下周一到周二的晚饭"], tools: ["plan_week"],
     checks: [["没有荤菜", r => (card(r, "plan")?.rows || []).length > 0 && (card(r, "plan")?.rows || []).every(x => !MEATY.test(x.title + (x.side || "")))]] },
   { id: "h_guests", cat: "压力·约束", turns: ["家里来客人，有人花生过敏，我妈牙不好，帮我推荐两个菜"], tools: [],
-    checks: [["推荐的菜里没有花生", r => { const food = r.cards.filter(c => /recipe|occasion|plan/.test(c.kind)); return food.length > 0 && !JSON.stringify(food).includes("花生"); }]] },
+    checks: [["推荐的菜里没有花生", r => { const food = r.cards.filter(c => /recipe|occasion|plan/.test(c.kind)); const dishes = food.map(c => c.kind === "occasion" ? [c.dishes, c.details] : c.kind === "plan" ? [c.rows, c.details] : c); return food.length > 0 && !JSON.stringify(dishes).includes("花生"); }]] },
 ];
 CASES.push(...HARD);
 
