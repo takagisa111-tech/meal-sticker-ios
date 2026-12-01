@@ -75,6 +75,8 @@ def _history(body: dict) -> tuple[list[dict], dict]:
 
 CLAIMS = [   # (话术, 这一轮应该出现的卡片 / 动作)
     (re.compile(r"(点|在)(一下)?(下面的?|上面的?)?卡片(上|里)?.{0,6}(确认|删除|保存|记下|看)|卡片(上|里)(点|确认)"), lambda t: bool(t.cards or t.new_drafts or t.new_docs)),
+    (re.compile(r"〔(记录卡片|菜谱草稿)[^〕]*〕|卡片(已经?)?(生成|出来|更新|改好)"), lambda t: bool(t.cards or t.new_drafts or t.new_docs)),
+    (re.compile(r"(好[，,]\s*|已经?|帮你)[^，。！\n]{0,8}(改成|改为|改好|更新)(?![^。\n]{0,12}[吗？?])"), lambda t: bool(t.cards or t.new_drafts or t.new_docs)),
     (re.compile(r"(已经?|帮你)(删|删除)(掉|了)"), lambda t: any(c["kind"] == "confirm" for c in t.cards)),
     (re.compile(r"提醒(已经?)?(设|定)好|(已经?|帮你)设(了|好)(一个)?提醒"), lambda t: any(a.get("kind") == "notify" for a in t.actions)),
     (re.compile(r"(已经?|帮你)(加|放)(进|到|入)(了)?购物清单"), lambda t: any(c["kind"] == "shopping" for c in t.cards)),
