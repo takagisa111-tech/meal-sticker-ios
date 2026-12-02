@@ -83,21 +83,28 @@ def _history(body: dict) -> tuple[list[dict], dict]:
 CLAIMS = [   # (话术, 这一轮应该出现的卡片 / 动作)
     (re.compile(r"(点|在)(一下)?(下面的?|上面的?)?卡片(上|里)?.{0,6}(确认|删除|保存|记下|看)|卡片(上|里)(点|确认)"), lambda t: bool(t.cards or t.new_drafts or t.new_docs)),
     (re.compile(r"〔(记录卡片|菜谱草稿)[^〕]*〕|卡片(已经?)?(生成|出来|更新|改好)"), lambda t: bool(t.cards or t.new_drafts or t.new_docs)),
-    (re.compile(r"(好[，,]\s*|已经?|帮你)[^，。！\n]{0,8}(改成|改为|改好|更新)(?![^。\n]{0,12}[吗？?])"), lambda t: bool(t.cards or t.new_drafts or t.new_docs)),
+    (re.compile(r"(好[，,]\s*|已经?|帮你)[^，。！\n]{0,8}(改成|改为|改好|更新)(?![^。\n]{0,12}[吗？?])"), lambda t: bool(t.cards or t.new_drafts or t.new_docs or t.actions)),
     # 「我再帮你改成两碗」：这一轮已经说完了，答应的事却没做 → 一定是空话（「要不要我再改？」这种问句不算）
-    (re.compile(r"(?<!要不要)(?<!需要的话)(?<!如果)我(再|这就|马上|来)(帮你)?(改|调|更新|重新估)[^。？?！\n]{0,10}(?=[。！\n]|$)"), lambda t: False),
+    (re.compile(r"(?<!要不要)(?<!需要的话)(?<!如果)我(再|这就|马上|来)(帮你)?(改|调|更新|重新估)[^。？?！\n]{0,10}(?=[。！\n]|$)"),
+     lambda t: bool(t.actions or t.cards or t.new_drafts or t.new_docs), "offer_ok"),
     (re.compile(r"(已经?|帮你)(删|删除)(掉|了)"), lambda t: any(c["kind"] == "confirm" for c in t.cards)),
     (re.compile(r"提醒(已经?)?(设|定)好|(已经?|帮你)设(了|好)(一个)?提醒"), lambda t: any(a.get("kind") == "notify" for a in t.actions)),
     (re.compile(r"(已经?|帮你)(加|放)(进|到|入)(了)?购物清单"), lambda t: any(c["kind"] == "shopping" for c in t.cards)),
 ]
 
 
+OFFER = re.compile(r"要是|如果|的话|跟我说|告诉我|说一声|需要|想要|可以让我")   # 「要是不止一半，跟我说一声，我再调」是条件句，不是答应了没做
+
+
 def _unbacked_claims(text: str, turn: Turn) -> list[str]:
     out = []
-    for pat, ok in CLAIMS:
-        m = pat.search(text or "")
-        if m and not ok(turn):
+    for pat, ok, *flag in CLAIMS:
+        for m in pat.finditer(text or ""):
+            sentence = re.split(r"[。！？?!\n]", (text or "")[:m.start()])[-1]
+            if ok(turn) or (flag and OFFER.search(sentence)):
+                continue
             out.append(m.group(0))
+            break
     return out
 
 
@@ -162,6 +169,7 @@ def _stream_llm(messages: list, stats: RunStats, tools: list | None, force: str 
         model=config.DEEPSEEK_MODEL, messages=messages, temperature=0.4, max_tokens=1800, stream=True,
         stream_options={"include_usage": True}, extra_body={"thinking": {"type": "disabled"}}, **kw)
     calls: dict[int, dict] = {}
+    held, leaked = "", None     # DeepSeek 偶尔把工具调用用它自己的标记（<｜DSML｜…>）写进正文：拦下来，不让用户看到
     for ch in resp:
         if ch.usage:
             stats.input_tokens += ch.usage.prompt_tokens or 0
@@ -170,7 +178,12 @@ def _stream_llm(messages: list, stats: RunStats, tools: list | None, force: str 
             continue
         d = ch.choices[0].delta
         if d.content:
-            yield "text", d.content
+            if leaked is not None:
+                leaked += d.content
+            else:
+                out, held, leaked = _hold_markup(held + d.content)
+                if out:
+                    yield "text", out
         for tc in d.tool_calls or []:
             c = calls.setdefault(tc.index, {"id": "", "name": "", "args": ""})
             if tc.id:
@@ -179,9 +192,48 @@ def _stream_llm(messages: list, stats: RunStats, tools: list | None, force: str 
                 c["name"] += tc.function.name
             if tc.function and tc.function.arguments:
                 c["args"] += tc.function.arguments
+    if held and leaked is None:
+        yield "text", held
     stats.llm_calls += 1
     stats.seconds += time.time() - t
-    yield "calls", [calls[i] for i in sorted(calls)]
+    out = [calls[i] for i in sorted(calls)]
+    if leaked and not out:
+        out = _dsml_calls(leaked)
+    yield "calls", out
+
+
+def _hold_markup(buf: str) -> tuple[str, str, str | None]:
+    """返回 (可以发给用户的文字, 先扣着的尾巴, 漏出来的工具调用标记)。「<」后面跟着 DSML / ｜ 就是标记。"""
+    out = ""
+    while True:
+        i = buf.find("<")
+        if i < 0:
+            out += buf
+            keep = out.rstrip()            # 结尾的空行也先扣着：后面可能紧跟着标记
+            return keep, out[len(keep):], None
+        out, buf = out + buf[:i], buf[i:]
+        if len(buf) < 12:
+            keep = out.rstrip()
+            return keep, out[len(keep):] + buf, None
+        if "DSML" in buf[:12] or buf.startswith("<｜"):
+            return out.rstrip(), "", buf
+        out, buf = out + buf[0], buf[1:]
+
+
+def _dsml_calls(raw: str) -> list[dict]:
+    calls = []
+    for n, m in enumerate(re.finditer(r'invoke name="([\w_]+)"\s*>(.*?)(?=<[^>]*invoke name=|$)', raw, re.S)):
+        args = {}
+        for p in re.finditer(r'parameter name="([\w_]+)"(?:\s+string="(true|false)")?\s*>(.*?)</[^>]*parameter>', m.group(2), re.S):
+            v = p.group(3).strip()
+            if p.group(2) == "false":
+                try:
+                    v = json.loads(v)
+                except ValueError:
+                    pass
+            args[p.group(1)] = v
+        calls.append({"id": f"dsml{n}", "name": m.group(1), "args": json.dumps(args, ensure_ascii=False)})
+    return calls
 
 
 def run(body: dict) -> Iterator[dict]:
