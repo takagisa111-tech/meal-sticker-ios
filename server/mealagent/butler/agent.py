@@ -38,7 +38,7 @@ WEEKDAY = "一二三四五六日"
 def _calendar(d: dt.date) -> str:
     """把「上周三」「下周一」这种相对日期直接算好给模型，模型自己数日子经常差一天。"""
     mon = d - dt.timedelta(days=d.isoweekday() - 1)
-    week = lambda start: " ".join(f"周{WEEKDAY[i]}={(start + dt.timedelta(days=i)).strftime('%m-%d')}" for i in range(7))
+    week = lambda start: " ".join(f"周{WEEKDAY[i]}={(start + dt.timedelta(days=i)).isoformat()}" for i in range(7))
     return f"上周：{week(mon - dt.timedelta(days=7))}；本周：{week(mon)}；下周：{week(mon + dt.timedelta(days=7))}"
 
 
