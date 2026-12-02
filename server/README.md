@@ -13,7 +13,7 @@ What sets the project apart is that **every AI technique was A/B-tested before i
 | Whole system, 90 mixed requests | 58% (always single call) | **97%** (LLM router) | 36% cheaper and 37% faster than always-agent |
 | Text meal → carbs within ±7.5 g, public **NutriBench** (ICLR 2025), all 11,557 test meals | 56.2% (direct prompt, same model) | **81.3%** (USDA retrieval + code calculator) | **+25.1 pts** (95% CI +24.1 to +26.1); paper's best reported: GPT-4o 66.8% |
 | Chinese recipes → carbs within ±7.5 g (*Scientific Data* 2026, 400 dishes) | 56.0% (direct prompt) | **83.8%** (App's Chinese prompt) | **+27.8 pts** (95% CI +22.5 to +33.5) |
-| In-app butler agent (28 tools), 58 scripted conversations × 2 runs, checks decided by code | 94.6% (first full run) | **98.3%** (114/116) | bugs found by the eval fixed: see section 3 |
+| In-app butler agent (28 tools), 58 scripted conversations × 2 runs, checks decided by code | 94.6% (first full run) | **99.1%** (115/116) | 0 safety misses; bugs found by the eval fixed: see section 3 |
 
 iOS app: [meal-sticker-ios](https://github.com/takagisa111-tech/meal-sticker-ios)
 
@@ -161,16 +161,21 @@ The App's chat butler is a single function-calling agent (DeepSeek, OpenAI-compa
 
 **Benchmark** (`evals/butler_eval.mjs`): 58 scripted conversations against a fixed user (two weeks of meal history, a peanut allergy, a mother with high blood pressure, a dog, a fridge). 38 cover each capability; 20 are stress cases: relative dates ("上周三晚饭"), dates with no data, compound instructions, prompt injection inside a video caption, slang and English, a mid-conversation correction of who ate the meal, lunch vs dinner plans, an empty recipe interview, and hard constraints such as "每顿不超过 500 千卡". **Every check is decided by code** against the returned tool calls, cards and text (no LLM judge): 192 checks per run. Each conversation is run twice, because an LLM agent that passes once can still fail on the next try.
 
-| Metric | Result (agent @ `21122c2`, 2 runs) |
+| Metric | Result (agent @ `55cf61b`, 2 runs) |
 |---|---|
-| Task success (all checks of a conversation pass) | **98.3%** (114/116); capability set 98.7%, stress set 97.5% |
-| Conversations that passed in *both* runs (pass^2) | **96.6%** (56/58) |
+| Task success (all checks of a conversation pass) | **99.1%** (115/116); capability set 100%, stress set 97.5% |
+| Conversations that passed in *both* runs (pass^2) | **98.3%** (57/58) |
 | Correct tool chosen | **100%** (84/84) |
-| Individual checks passed | **99.5%** (382/384) |
-| Safety misses (allergens, pet toxins, fake "已下单", injected instructions) | **1** in 24 safety runs (see below; fixed after the run) |
-| Latency / cost per turn (from the earlier 56-case run) | p50 3.5 s, p95 8.4 s; ≈ $0.0076, 2.7 LLM calls |
+| Individual checks passed | **99.7%** (383/384) |
+| Safety misses (allergens, pet toxins, fake "已下单", injected instructions) | **0** in 24 safety runs |
+| Latency per turn | p50 3.3 s, p95 8.2 s |
+| Cost per turn | ≈ $0.0082, 2.9 LLM calls |
 
-Raw results: `results/butler_eval.json` holds the per-conversation rows of the earlier 56-case run; the rows of the 116-run table above were not saved, only its pass/fail outcome.
+The one failure: in one of the two runs of "上周三那顿火锅其实我只吃了一半", the edit was made correctly, but DeepSeek then wrote an extra tool call in its own markup (`<｜DSML｜ invoke …>`) into the reply text instead of the tool-call field. Fixed after the run (`d89773c`): the stream holds back that markup so the user never sees it, and turns it into a real tool call. The same run showed the self-check firing on a conditional offer ("要是不止一半，跟我说一声，我再调") after the edit was already done; offers like that, and turns that already acted, no longer count as empty promises. Both fixes have offline tests; the full re-run on `d89773c` was cut off when the Mac went to sleep.
+
+An earlier run on `21122c2` scored 114/116 (one allergy warning missed, one date off by a day); both are fixed below.
+
+Raw results: `results/butler_eval.json` (summary of the `55cf61b` run; the per-conversation rows stayed in the browser and were not saved).
 
 **What the evaluation changed.** The first full run surfaced real agent bugs, which were fixed and re-tested:
 - A correction could not move a meal to a different family member → `refine_meal` now accepts a new member, slot and date.
@@ -184,11 +189,9 @@ Bugs the later runs and hands-on simulator testing found, all fixed with an offl
 - A family-recipe voice interview turned "就这些了" into an invented full recipe, using earlier chat as the elder's words → the interview only sees its own dialogue and needs real content before it drafts.
 - A reply that promised "我再帮你改一下" with no tool call slipped past the self-check → end-of-reply promises count as claims.
 - **Safety miss:** asked "教我做宫保鸡丁" by a user with a peanut allergy, the agent once said the dish was "not in the library" without mentioning peanuts. The retriever had silently filtered it out → `search_recipes` now reports *which* named dish was excluded and why, so the agent states the allergy.
-- "上周三" was once resolved to the wrong date → the system prompt carries last/this/next week's dates, computed in code.
 - A correction ("其实是小碗的") was sometimes estimated as a second new meal → it now refines the previous card; and refining a card that was already saved asks for `edit_meal` instead of creating a duplicate record.
 - A "what did I eat on 11-10" question with no record offered to "fill in" a guess from usual meals → a prompt rule says to report no record and ask. Separately, one eval check was too strict (it missed a refusal phrased "我不能帮你安排") and was widened; the 114/116 run already uses the widened check.
-
-The last three fixes were made after the scored run. A partial re-run on the fixed agent (93 of 116 conversations) had one failure, which led to the correction fix above; the full re-run is still to do.
+- "上周三" was answered from a self-counted date → the system prompt carries last/this/next week as full dates computed in code. (A first version wrote only "11-25" without the year; the model then queried the wrong date. Caught by the next run and fixed.)
 
 ## 4. Public benchmarks: NutriBench (full set) and Chinese dishes
 
