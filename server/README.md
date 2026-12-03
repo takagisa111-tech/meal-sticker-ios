@@ -13,7 +13,7 @@ What sets the project apart is that **every AI technique was A/B-tested before i
 | Whole system, 90 mixed requests | 58% (always single call) | **97%** (LLM router) | 36% cheaper and 37% faster than always-agent |
 | Text meal → carbs within ±7.5 g, public **NutriBench** (ICLR 2025), all 11,557 test meals | 56.2% (direct prompt, same model) | **81.3%** (USDA retrieval + code calculator) | **+25.1 pts** (95% CI +24.1 to +26.1); paper's best reported: GPT-4o 66.8% |
 | Chinese recipes → carbs within ±7.5 g (*Scientific Data* 2026, 400 dishes) | 56.0% (direct prompt) | **83.8%** (App's Chinese prompt) | **+27.8 pts** (95% CI +22.5 to +33.5) |
-| In-app butler agent (28 tools), 58 scripted conversations × 2 runs, checks decided by code | 94.6% (first full run) | **99.1%** (115/116) | 0 safety misses; bugs found by the eval fixed: see section 3 |
+| In-app butler agent (28 tools), 58 scripted conversations × 2 runs, checks decided by code | 94.6% (first full run) | **99.1%** (115/116); 116/116 after the last fix | 0 safety misses; bugs found by the eval fixed: see section 3 |
 
 iOS app: [meal-sticker-ios](https://github.com/takagisa111-tech/meal-sticker-ios)
 
@@ -171,7 +171,7 @@ The App's chat butler is a single function-calling agent (DeepSeek, OpenAI-compa
 | Latency per turn | p50 3.3 s, p95 8.2 s |
 | Cost per turn | ≈ $0.0082, 2.9 LLM calls |
 
-The one failure: in one of the two runs of "上周三那顿火锅其实我只吃了一半", the edit was made correctly, but DeepSeek then wrote an extra tool call in its own markup (`<｜DSML｜ invoke …>`) into the reply text instead of the tool-call field. Fixed after the run (`d89773c`): the stream holds back that markup so the user never sees it, and turns it into a real tool call. The same run showed the self-check firing on a conditional offer ("要是不止一半，跟我说一声，我再调") after the edit was already done; offers like that, and turns that already acted, no longer count as empty promises. Both fixes have offline tests. Re-run on `d89773c`: **58/58** in the first run and **50/50** in the second; the other 8 conversations of the second run never reached the model because the laptop running the server lost its network, so they are not counted either way.
+The one failure: in one of the two runs of "上周三那顿火锅其实我只吃了一半", the edit was made correctly, but DeepSeek then wrote an extra tool call in its own markup (`<｜DSML｜ invoke …>`) into the reply text instead of the tool-call field. Fixed after the run (`d89773c`): the stream holds back that markup so the user never sees it, and turns it into a real tool call. The same run showed the self-check firing on a conditional offer ("要是不止一半，跟我说一声，我再调") after the edit was already done; offers like that, and turns that already acted, no longer count as empty promises. Both fixes have offline tests. Re-run on `d89773c`: **116/116**. (58/58 in the first run; in the second, 8 conversations never reached the model because the laptop running the server lost its network, and those 8 were re-run on the same code and all passed.)
 
 An earlier run on `21122c2` scored 114/116 (one allergy warning missed, one date off by a day); both are fixed below.
 
